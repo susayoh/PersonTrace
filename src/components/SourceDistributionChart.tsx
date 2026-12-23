@@ -15,6 +15,9 @@ const CATEGORY_COLORS: Record<SourceCategoryBucket, string> = {
   'Reference / Wiki': '#38BDF8',
   'Social / Profiles': '#10B981',
   'Developer / Code': '#818CF8',
+  'Academic / Research': '#A78BFA',
+  'Business / Legal / Gov': '#F59E0B',
+  'Creative / Media': '#F472B6',
   'Other Web': '#94A3B8',
 };
 

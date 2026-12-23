@@ -5,6 +5,9 @@ export type SourceCategoryBucket =
   | 'Social / Profiles'
   | 'News & Media'
   | 'Developer / Code'
+  | 'Academic / Research'
+  | 'Business / Legal / Gov'
+  | 'Creative / Media'
   | 'Other Web';
 
 export interface DiscoveredHandle {
@@ -65,17 +68,67 @@ const REFERENCE_DOMAINS = [
   'bloomberg.com/profile',
   'biography.com',
   'investopedia.com',
-  'scholar.google',
-  'semanticscholar.org',
-  'arxiv.org',
-  'researchgate.net',
-  'orcid.org',
   'fandom.com',
   'everipedia.org',
   'grokipedia.com',
   'stanford.edu',
   'mit.edu',
   'harvard.edu',
+];
+
+const ACADEMIC_DOMAINS = [
+  'scholar.google',
+  'semanticscholar.org',
+  'arxiv.org',
+  'researchgate.net',
+  'orcid.org',
+  'openalex.org',
+  'doi.org',
+  'crossref.org',
+  'europepmc.org',
+  'pubmed.ncbi.nlm.nih.gov',
+  'dblp.org',
+  'academia.edu',
+  'zotero.org',
+  'hypothes.is',
+];
+
+const BUSINESS_LEGAL_GOV_DOMAINS = [
+  'sec.gov',
+  'patents.google.com',
+  'uspto.gov',
+  'opencorporates.com',
+  'crunchbase.com',
+  'federalregister.gov',
+  'courtlistener.com',
+  'usaspending.gov',
+  'congress.gov',
+  'govinfo.gov',
+  'tradingview.com',
+  'stocktwits.com',
+  'seekingalpha.com',
+];
+
+const CREATIVE_MEDIA_DOMAINS = [
+  'musicbrainz.org',
+  'openlibrary.org',
+  'archive.org',
+  'discogs.com',
+  'last.fm',
+  'open.spotify.com',
+  'goodreads.com',
+  'bandcamp.com',
+  'mixcloud.com',
+  'audiomack.com',
+  'audius.co',
+  'reverbnation.com',
+  'letterboxd.com',
+  'behance.net',
+  'dribbble.com',
+  'artstation.com',
+  'deviantart.com',
+  'sketchfab.com',
+  'itch.io',
 ];
 
 const SOCIAL_PROFILE_DOMAINS = [
@@ -107,6 +160,16 @@ const SOCIAL_PROFILE_DOMAINS = [
   'about.me',
   'gravatar.com',
   'keybase.io',
+  'mastodon.online',
+  'fosstodon.org',
+  'hachyderm.io',
+  'infosec.exchange',
+  'mstdn.social',
+  'pixelfed.social',
+  'lemmy.world',
+  'farcaster.xyz',
+  'warpcast.com',
+  'app.ens.domains',
   'news.ycombinator.com',
 ];
 
@@ -228,6 +291,15 @@ export function classifySourceCategory(
 
   if (!domain && !urlLower) return 'Other Web';
 
+  if (domainMatches(domain, urlLower, ACADEMIC_DOMAINS)) {
+    return 'Academic / Research';
+  }
+  if (domainMatches(domain, urlLower, BUSINESS_LEGAL_GOV_DOMAINS)) {
+    return 'Business / Legal / Gov';
+  }
+  if (domainMatches(domain, urlLower, CREATIVE_MEDIA_DOMAINS)) {
+    return 'Creative / Media';
+  }
   // Specific path check before generic domain check (e.g. bloomberg.com/profile vs news)
   if (domainMatches(domain, urlLower, REFERENCE_DOMAINS)) {
     return 'Reference / Wiki';
@@ -250,7 +322,10 @@ export function classifySourceCategory(
   ) {
     return 'News & Media';
   }
-  if (domain.endsWith('.edu') || domain.endsWith('.gov')) {
+  if (domain.endsWith('.gov')) {
+    return 'Business / Legal / Gov';
+  }
+  if (domain.endsWith('.edu')) {
     return 'Reference / Wiki';
   }
   return 'Other Web';
@@ -864,6 +939,14 @@ export function extractDiscoveredIdentifiers(
       const category = classifySourceCategory(`https://${domain}/`, domain);
       if (category === 'News & Media' || category === 'Reference / Wiki') return false;
       if (category === 'Social / Profiles') return false;
+      // Structured-source domains (doi.org, sec.gov, archive.org…) are
+      // provenance, not the subject's own domain — never pivot on them.
+      if (
+        category === 'Academic / Research' ||
+        category === 'Business / Legal / Gov' ||
+        category === 'Creative / Media'
+      )
+        return false;
       return meta.count >= 2 || domainResembles(domain);
     })
     .sort((a, b) => {

@@ -79,7 +79,17 @@ import {
   sanitizeServerErrorMessage,
 } from './server/search/qaEngine';
 import { executeDeepImageOriginPipeline } from './server/search/imageOriginPipeline';
-import { deriveHandlesFromName, lookupNameSources } from './server/search/coverage';
+import {
+  deriveHandlesFromName,
+  isCorroboratedForName,
+  lookupNameSources,
+} from './server/search/coverage';
+import {
+  buildExtendedPlatformQueries,
+  lookupEnsName,
+  lookupExtendedNameSources,
+} from './server/search/extendedSources';
+import { USERNAME_SITES } from './server/search/usernameSites';
 import {
   applyIdentityLinkSignals,
   buildIdentityGraph,
@@ -182,6 +192,10 @@ function buildSeedQueries(seed: PersonSeedInput): string[] {
       `"${fullName}" (site:linkedin.com/in OR site:github.com OR site:x.com OR site:youtube.com/@)`
     );
     queries.push(`"${fullName}" profile OR biography OR interview`);
+    // Key-gated / bot-walled platforms (Scholar, Crunchbase, Spotify
+    // artist, Strava, Discogs, DBLP, OpenCorporates, patents, Congress,
+    // archive.today) via combined site: queries, never direct scraping.
+    queries.push(...buildExtendedPlatformQueries(fullName));
     const parts = fullName.split(/\s+/).filter(Boolean);
     if (parts.length > 2) {
       // Middle-name/initial variants: "John Q Public" also appears as
@@ -193,7 +207,7 @@ function buildSeedQueries(seed: PersonSeedInput): string[] {
     }
   }
 
-  return Array.from(new Set(queries.map((q) => q.trim()).filter(Boolean))).slice(0, 6);
+  return Array.from(new Set(queries.map((q) => q.trim()).filter(Boolean))).slice(0, 8);
 }
 
 /**
@@ -999,7 +1013,12 @@ async function executePersonTracePipeline(
     let photoAppearance: PhotoAppearanceAnalysis | undefined;
     let wikidataTimeline: WikidataTimelineResult | null = null;
     let waybackEvents: Array<Omit<TimelineEvent, 'id'>> = [];
-    const extraTimelineEvents = () => [...(wikidataTimeline?.events || []), ...waybackEvents];
+    let extendedEvents: Array<Omit<TimelineEvent, 'id'>> = [];
+    const extraTimelineEvents = () => [
+      ...(wikidataTimeline?.events || []),
+      ...waybackEvents,
+      ...extendedEvents,
+    ];
     const organizationsNow = (): OrganizationEntity[] => wikidataTimeline?.organizations || [];
     let partialCount = 0;
     const emitPartial = () => {
@@ -1066,7 +1085,7 @@ async function executePersonTracePipeline(
 
     // Expanded queries run in parallel against SearXNG (cheap, no quota);
     // paid providers (SerpApi/Serper) stay on the primary query only.
-    const quickQueryBudget = mode === 'deep' ? 4 : mode === 'fast' ? 1 : 3;
+    const quickQueryBudget = mode === 'deep' ? 6 : mode === 'fast' ? 1 : 4;
     const quickSearchTask =
       queriesExecuted.length > 0
         ? Promise.all(
@@ -1112,21 +1131,51 @@ async function executePersonTracePipeline(
     // most probable handle and sweep it; hits are marked derived and only
     // corroborated ones (profile names the person) become evidence.
     const derivedHandles = !seed.alias && seed.fullName ? deriveHandlesFromName(seed.fullName) : [];
+    const sweepTier = mode === 'fast' ? ('core' as const) : ('all' as const);
+    const sweepBudgetMs = mode === 'deep' ? 18000 : mode === 'fast' ? 8000 : 11000;
+    const pivotDeadlineMs = sweepBudgetMs + 5000;
     const usernamePivotTask = seed.alias
-      ? withDeadline(pivotUsername(seed.alias, { seedName: seed.fullName || undefined }), 12000, [])
+      ? withDeadline(
+          pivotUsername(seed.alias, { seedName: seed.fullName || undefined, sweepTier, sweepBudgetMs }),
+          pivotDeadlineMs,
+          []
+        )
       : derivedHandles.length > 0
         ? withDeadline(
             pivotUsername(derivedHandles[0], {
               seedName: seed.fullName,
               derivedFromName: true,
+              sweepTier,
+              sweepBudgetMs,
             }),
-            12000,
+            pivotDeadlineMs,
             []
           )
         : Promise.resolve([]);
     const nameSourcesTask = seed.fullName
-      ? withDeadline(lookupNameSources(seed.fullName), 6000, [])
+      ? withDeadline(lookupNameSources(seed.fullName), 8000, [])
       : Promise.resolve([]);
+    // Extended keyless sources (academic, patents/SEC, creative, GDELT,
+    // government). AUTO/DEEP only; per-source timeouts inside, overall
+    // deadline here. Hits are importance-capped in the module.
+    const extendedSourcesTask =
+      seed.fullName && mode !== 'fast'
+        ? withDeadline(
+            // Slight stagger so the username sweep + core search get
+            // first claim on egress; extended sources still overlap.
+            new Promise((resolve) => setTimeout(resolve, 2000)).then(() =>
+              lookupExtendedNameSources(seed.fullName!, { deep: mode === 'deep' })
+            ),
+            mode === 'deep' ? 20000 : 16000,
+            { hits: [], timelineEvents: [] }
+          )
+        : Promise.resolve({ hits: [], timelineEvents: [] });
+    // ENS name resolution for the alias / derived handle ({handle}.eth).
+    const ensHandle = seed.alias || derivedHandles[0];
+    const ensTask =
+      ensHandle && mode !== 'fast'
+        ? withDeadline(lookupEnsName(ensHandle).catch(() => null), 5000, null)
+        : Promise.resolve(null);
     // Structured life/career facts + organizations from Wikidata, matched
     // generically by name -> human entity. No match = no extra data.
     const wikidataTask = seed.fullName
@@ -1143,8 +1192,8 @@ async function executePersonTracePipeline(
       const urls = Array.from(new Set([...(domainUrl ? [domainUrl] : []), ...profileUrls]));
       if (!urls.length) return [];
       const captures = await withDeadline(
-        lookupWaybackFirstCaptures(urls, { maxUrls: 16 }).catch(() => []),
-        9000,
+        lookupWaybackFirstCaptures(urls, { maxUrls: 10 }).catch(() => []),
+        6000,
         []
       );
       return captures.map((c) => {
@@ -1181,8 +1230,8 @@ async function executePersonTracePipeline(
         'pivots',
         'active',
         derivedHandles.length > 0
-          ? `Sweeping ~75 sites for derived handle @${derivedHandles[0]} + name APIs…`
-          : 'Sweeping ~75 sites for handle + RDAP, Wayback, CT logs & OpenPGP…'
+          ? `Sweeping ${USERNAME_SITES.length}+ sites for derived handle @${derivedHandles[0]} + name APIs…`
+          : `Sweeping ${USERNAME_SITES.length}+ sites for handle + RDAP, Wayback, CT logs & OpenPGP…`
       );
     }
 
@@ -1198,9 +1247,9 @@ async function executePersonTracePipeline(
       emit('identity', 'active', 'Following profile links (depth 2) & verifying identity links…');
       const graph = await withDeadline(
         buildIdentityGraph(seed, sweepHits, {
-          maxElapsedMs: mode === 'deep' ? 14000 : 9000,
+          maxElapsedMs: mode === 'deep' ? 14000 : 5000,
         }).catch(() => undefined),
-        mode === 'deep' ? 16000 : 11000,
+        mode === 'deep' ? 16000 : 7000,
         undefined
       );
       if (graph) {
@@ -1301,6 +1350,34 @@ async function executePersonTracePipeline(
           enginesUsed.add(ns.engine);
           pushHit({ title: ns.title, url: ns.url, domain: ns.domain, engine: ns.engine, snippet: ns.snippet, publishedDate: ns.publishedDate });
         }
+      }),
+      tracked(extendedSourcesTask, (extended) => {
+        extendedEvents = extended.timelineEvents;
+        for (const ns of extended.hits) {
+          enginesUsed.add(ns.engine);
+          pushHit({ title: ns.title, url: ns.url, domain: ns.domain, engine: ns.engine, snippet: ns.snippet, publishedDate: ns.publishedDate });
+        }
+      }),
+      tracked(ensTask, (ensHit) => {
+        if (!ensHit) return;
+        const annotated = {
+          ...ensHit,
+          derivedFromName: !seed.alias || undefined,
+          corroborated:
+            !seed.alias && seed.fullName
+              ? isCorroboratedForName(ensHit, seed.fullName)
+              : undefined,
+        };
+        partialUsernameHits = [...partialUsernameHits, annotated];
+        enginesUsed.add('ENS Resolution');
+        pushHit({
+          title: `${annotated.displayName || annotated.handle} — ENS`,
+          url: annotated.url,
+          domain: 'app.ens.domains',
+          engine: 'ENS Resolution',
+          snippet: annotated.bio || 'ENS name resolving to a public Ethereum address with profile records.',
+          thumbnail: annotated.avatarUrl,
+        });
       }),
       tracked(commonCrawlTask, (ccHits) => {
         for (const h of ccHits) {
