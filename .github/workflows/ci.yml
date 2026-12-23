@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run lint
+
+      - name: Unit tests
+        run: bun run test
+
+      # Fails the build if a wrong-person candidate reaches high confidence
+      # (>=60) on the labeled eval set, or accuracy/Brier regress past the
+      # documented gates in eval/confidence/runEval.ts.
+      - name: Confidence calibration eval
+        run: bun run eval:confidence -- --check
+
+      - name: Build frontend and bundled server
+        run: bun run build && bun run build:server
