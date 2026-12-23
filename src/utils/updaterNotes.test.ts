@@ -47,17 +47,17 @@ test('compareReleaseVersions compares semver release tags accurately', () => {
   assert.equal(compareReleaseVersions('v2.0.0-beta.1', '1.9.9'), 1);
 });
 
-test('isSafeGitHubReleaseUrl restricts links to HTTPS releases on susayoh/person-trace', () => {
+test('isSafeGitHubReleaseUrl restricts links to HTTPS releases on susayoh/PersonTrace', () => {
   assert.equal(
-    isSafeGitHubReleaseUrl('https://github.com/susayoh/person-trace/releases/tag/v1.0.3'),
+    isSafeGitHubReleaseUrl('https://github.com/susayoh/PersonTrace/releases/tag/v1.0.3'),
     true
   );
   assert.equal(
-    isSafeGitHubReleaseUrl('http://github.com/susayoh/person-trace/releases/tag/v1.0.3'),
+    isSafeGitHubReleaseUrl('http://github.com/susayoh/PersonTrace/releases/tag/v1.0.3'),
     false
   );
   assert.equal(
-    isSafeGitHubReleaseUrl('https://evil.example.com/susayoh/person-trace/releases'),
+    isSafeGitHubReleaseUrl('https://evil.example.com/susayoh/PersonTrace/releases'),
     false
   );
   assert.equal(

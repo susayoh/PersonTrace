@@ -27,7 +27,7 @@ export interface SettingsDrawerProps {
 
 type SettingsTab = 'general' | 'cache' | 'dossier';
 
-const DEFAULT_AUTO_SEARXNG_URL = 'https://my-searxng-w0oz.onrender.com';
+const SEARXNG_URL_PLACEHOLDER = 'https://searx.example.com';
 
 interface ServerConfigStatus {
   hasServerSerpApiKey?: boolean;
@@ -75,11 +75,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [isCacheBusy, setIsCacheBusy] = useState(false);
   const cacheFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const activeAutoSearxngUrl = serverStatus?.searxngUrl || DEFAULT_AUTO_SEARXNG_URL;
+  const activeAutoSearxngUrl = serverStatus?.searxngUrl || '';
 
   useEffect(() => {
-    setSearxngDraft(searxngUrl || activeAutoSearxngUrl);
-  }, [searxngUrl, activeAutoSearxngUrl]);
+    setSearxngDraft(searxngUrl);
+  }, [searxngUrl]);
 
   const refreshServerStatus = useCallback(async () => {
     try {
@@ -135,7 +135,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         setSearxngTestState({
           busy: false,
           ok: true,
-          message: `Reset to auto SearXNG (${DEFAULT_AUTO_SEARXNG_URL}).`,
+          message: activeAutoSearxngUrl
+            ? `Using server-configured SearXNG (${activeAutoSearxngUrl}).`
+            : 'No SearXNG instance configured. Enter your own instance URL — queries are sent to it, so use one you trust.',
         });
         void refreshServerStatus();
         return;
@@ -477,7 +479,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     type="url"
                     value={searxngDraft}
                     onChange={(e) => setSearxngDraft(e.target.value)}
-                    placeholder={activeAutoSearxngUrl}
+                    placeholder={activeAutoSearxngUrl || SEARXNG_URL_PLACEHOLDER}
                     className="flex-1 px-3 py-2 rounded bg-[#1A1917] border border-[#312F2B] text-xs font-mono text-[#ECEAE4] placeholder-[#6E6A63] focus:outline-none focus:border-[#D97757]"
                   />
                   <button
@@ -490,7 +492,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   </button>
                 </div>
                 <p className="text-[10px] font-mono text-[#8E8A82]">
-                  Clear and save to revert to auto SearXNG ({DEFAULT_AUTO_SEARXNG_URL}).
+                  No instance is bundled: search queries go to the SearXNG you configure here (or SEARXNG_URL on the server). Clear and save to use the server-configured instance, if any.
                 </p>
                 {searxngTestState.message && (
                   <p

@@ -1,5 +1,5 @@
 export const APP_VERSION_META = { version: '1.0.2' } as const;
-export const GITHUB_REPO = 'susayoh/person-trace';
+export const GITHUB_REPO = 'susayoh/PersonTrace';
 export const GITHUB_RELEASES_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 export const GITHUB_RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases`;
 export const RELEASE_CHECK_CACHE_KEY = 'persontrace_release_check_cache_v1';

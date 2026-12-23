@@ -2,7 +2,6 @@ import { extractDomain } from '../../src/utils/searchHelpers';
 import {
   canonicalizeVisualMatchUrl,
   ExtendedRawVisualMatch,
-  getRuntimeSerpPreferences,
   uploadFrameToEphemeralPublicHostForYandex,
 } from './serpApiEngine';
 
@@ -823,7 +822,7 @@ export async function resolveHighResPreviewImageFromSourcePage(
 
 /**
  * Resolves the active SERPER_API_KEY from explicit parameter, request headers (`x-serper-key` / `serper-api-key`),
- * request body (`clientSerperApiKey` / `serperApiKey`), runtime settings, or `process.env.SERPER_API_KEY`.
+ * request body (`clientSerperApiKey` / `serperApiKey`), or `process.env.SERPER_API_KEY`. Client keys are per-request only.
  */
 export function resolveActiveSerperApiKey(
   req?: {
@@ -850,14 +849,6 @@ export function resolveActiveSerperApiKey(
     body.clientSerperApiKey || body.serperApiKey || ''
   ).trim();
   if (fromBody && fromBody !== 'MY_SERPER_API_KEY') return fromBody;
-
-  const runtimePrefs = getRuntimeSerpPreferences();
-  if (
-    runtimePrefs.clientSerperApiKey &&
-    runtimePrefs.clientSerperApiKey !== 'MY_SERPER_API_KEY'
-  ) {
-    return runtimePrefs.clientSerperApiKey;
-  }
 
   const envKey = (process.env.SERPER_API_KEY || '').trim();
   if (envKey && envKey !== 'MY_SERPER_API_KEY') return envKey;
@@ -909,10 +900,6 @@ export function resolveSearchProviderMode(
     String(body.searchProvider || body.providerMode || body.provider || '')
   );
   if (fromBody) return fromBody;
-
-  const runtimePrefs = getRuntimeSerpPreferences();
-  const fromRuntime = normalize(runtimePrefs.searchProvider);
-  if (fromRuntime) return fromRuntime;
 
   return 'auto';
 }

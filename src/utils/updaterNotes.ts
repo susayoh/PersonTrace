@@ -99,7 +99,7 @@ export function compareReleaseVersions(a: string, b: string): number {
 /**
  * Allows only HTTPS release links on github.com for the expected repository.
  */
-export function isSafeGitHubReleaseUrl(rawUrl: unknown, expectedRepo = 'susayoh/person-trace'): boolean {
+export function isSafeGitHubReleaseUrl(rawUrl: unknown, expectedRepo = 'susayoh/PersonTrace'): boolean {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
   try {
     const parsed = new URL(rawUrl);

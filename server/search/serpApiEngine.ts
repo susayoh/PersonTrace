@@ -1,4 +1,5 @@
-import { Express, Request, Response } from 'express';
+import { Express, Request, RequestHandler, Response } from 'express';
+import { randomBytes } from 'crypto';
 import {
   AggregatedLensMatch,
   ConditionedFramePayload,
@@ -299,7 +300,7 @@ export function storeTempFrameImage(params: {
 
   const cleanFrameId = (frameId || 'frame').replace(/[^a-zA-Z0-9_-]/g, '');
   const ext = mimeType.includes('png') ? 'png' : 'jpg';
-  const id = `${cleanFrameId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const id = `${cleanFrameId}_${randomBytes(18).toString('base64url')}.${ext}`;
   const entry: TempUploadedImageEntry = {
     id,
     buffer,
@@ -415,7 +416,7 @@ export function resolvePublicBaseUrl(
 }
 
 /**
- * Resolves the active SERPAPI_KEY from request body, request headers, runtime settings, or process.env.SERPAPI_KEY.
+ * Resolves the active SERPAPI_KEY from explicit parameter, request headers/body (per-request client key), or process.env.SERPAPI_KEY. Client keys are never persisted into shared runtime state.
  */
 export function resolveActiveSerpApiKey(
   req?: {
@@ -438,13 +439,6 @@ export function resolveActiveSerpApiKey(
   ).trim();
   if (fromBody && fromBody !== 'MY_SERPAPI_KEY') return fromBody;
 
-  if (
-    runtimeSerpPreferences.clientSerpApiKey &&
-    runtimeSerpPreferences.clientSerpApiKey !== 'MY_SERPAPI_KEY'
-  ) {
-    return runtimeSerpPreferences.clientSerpApiKey;
-  }
-
   const envKey = (process.env.SERPAPI_KEY || '').trim();
   if (envKey && envKey !== 'MY_SERPAPI_KEY') return envKey;
 
@@ -452,7 +446,7 @@ export function resolveActiveSerpApiKey(
 }
 
 /**
- * Resolves the active IMGBB_API_KEY from request body, request headers, runtime settings, or process.env.IMGBB_API_KEY.
+ * Resolves the active IMGBB_API_KEY from explicit parameter, request headers/body (per-request client key), or process.env.IMGBB_API_KEY.
  */
 export function resolveActiveImgbbApiKey(
   req?: {
@@ -472,13 +466,6 @@ export function resolveActiveImgbbApiKey(
   const body = (req?.body || {}) as Record<string, unknown>;
   const fromBody = String(body.imgbbApiKey || body.clientImgbbApiKey || '').trim();
   if (fromBody && fromBody !== 'MY_IMGBB_API_KEY') return fromBody;
-
-  if (
-    runtimeSerpPreferences.imgbbApiKey &&
-    runtimeSerpPreferences.imgbbApiKey !== 'MY_IMGBB_API_KEY'
-  ) {
-    return runtimeSerpPreferences.imgbbApiKey;
-  }
 
   const envKey = (process.env.IMGBB_API_KEY || '').trim();
   if (envKey && envKey !== 'MY_IMGBB_API_KEY') return envKey;
@@ -523,7 +510,7 @@ export function resolveEnableYandex(
     return false;
   }
 
-  return Boolean(runtimeSerpPreferences.enableYandex);
+  return false; // per-request only; never shared runtime state
 }
 
 /**
@@ -573,10 +560,6 @@ export function resolveSafeSearchOff(
     return false;
   }
   if (fromHeader === 'off' || fromHeader === 'true' || fromHeader === '1') {
-    return true;
-  }
-
-  if (runtimeSerpPreferences.safeSearchOff) {
     return true;
   }
 
@@ -1971,7 +1954,7 @@ export function buildAntiWikipediaVideoFocusPromptRules(): string {
 /**
  * Registers GET/POST /api/upload-temp-image/:id and GET/POST /api/config/serpapi routes on the Express app.
  */
-export function registerTempImageAndSerpConfigRoutes(app: Express): void {
+export function registerTempImageAndSerpConfigRoutes(app: Express, requireAdmin?: RequestHandler): void {
   /**
    * GET /api/image-proxy?url=...&sourceUrl=...&width=2048&quality=high
    * High-Resolution Image Proxy & Upgrader Service (>=1080p / 2048px)
@@ -2016,8 +1999,10 @@ export function registerTempImageAndSerpConfigRoutes(app: Express): void {
       return;
     }
     res.setHeader('Content-Type', entry.mimeType || 'image/jpeg');
-    res.setHeader('Cache-Control', 'public, max-age=600');
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    // Seed photos: never publicly cacheable or CORS-readable. The unguessable
+    // ID is the capability reverse-image providers use to fetch it.
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.send(entry.buffer);
   });
 
@@ -2073,25 +2058,30 @@ export function registerTempImageAndSerpConfigRoutes(app: Express): void {
     });
   });
 
-  app.post('/api/config/serpapi', (req: Request, res: Response) => {
+  const configPostHandler = (req: Request, res: Response) => {
+    // Validate-and-echo only: client keys/preferences are per-request and are
+    // never persisted into shared server runtime state (one visitor must not
+    // be able to plant keys or flip settings for everyone else).
     const body = (req.body || {}) as Partial<RuntimeSerpApiPreferences>;
-    const updated = updateRuntimeSerpPreferences(body);
-    const activeKey = resolveActiveSerpApiKey(req, updated.clientSerpApiKey);
-    const activeSerperKey = resolveActiveSerperApiKey(
-      req,
-      updated.clientSerperApiKey
-    );
-    const activeImgbbKey = resolveActiveImgbbApiKey(req, updated.imgbbApiKey);
+    const activeKey = resolveActiveSerpApiKey(req, body.clientSerpApiKey);
+    const activeSerperKey = resolveActiveSerperApiKey(req, body.clientSerperApiKey);
+    const activeImgbbKey = resolveActiveImgbbApiKey(req, body.imgbbApiKey);
     const publicBaseUrl = resolvePublicBaseUrl(req);
     res.json({
       configured: Boolean(activeKey || activeSerperKey),
       serpApiConfigured: Boolean(activeKey),
       serperConfigured: Boolean(activeSerperKey),
       imgbbConfigured: Boolean(activeImgbbKey),
-      searchProvider: updated.searchProvider,
-      safeSearchOff: updated.safeSearchOff,
-      enableYandex: updated.enableYandex,
+      searchProvider: resolveSearchProviderMode(req, body.searchProvider),
+      safeSearchOff: resolveSafeSearchOff(req, body.safeSearchOff),
+      enableYandex: resolveEnableYandex(req, body.enableYandex),
       publicBaseUrl,
+      persisted: false,
     });
-  });
+  };
+  if (requireAdmin) {
+    app.post('/api/config/serpapi', requireAdmin, configPostHandler);
+  } else {
+    app.post('/api/config/serpapi', configPostHandler);
+  }
 }

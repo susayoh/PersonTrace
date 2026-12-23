@@ -28,6 +28,6 @@ Copy `.env.example` to `.env` and populate any keys you wish to enable:
 
 - `PORT` — server port (defaults to `3001`)
 - `GEMINI_API_KEY` — enables `gemini-3.5-flash-lite` Google Search grounding and synthesis
-- `SEARXNG_URL` — SearXNG instance URL override (defaults automatically to `https://my-searxng-w0oz.onrender.com`)
+- `SEARXNG_URL` — your SearXNG instance URL (no default; person-search queries go to this instance, so use one you trust — ideally your own). Set `SEARXNG_ALLOW_PRIVATE=true` only if users may point the app at private/local instances.
 - `SERPAPI_KEY` / `SERPER_API_KEY` — optional Google Lens / web search providers
 - `ADMIN_PASSCODE` / `DEV_PASSCODE` — optional server-side passcodes for the protected admin dossier route

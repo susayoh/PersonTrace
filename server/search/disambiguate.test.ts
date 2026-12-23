@@ -229,7 +229,7 @@ test('normalizeDisambiguationResult sorts candidates, clamps values, and preserv
 
   assert.equal(result.candidates.length, 2);
   assert.equal(result.candidates[0].id, 'cand_high');
-  assert.equal(result.candidates[0].confidence, 100);
+  assert.equal(result.candidates[0].confidence, 90); // self-reported, shrunk + capped
   assert.equal(result.candidates[0].signals[0].weight, 1);
   assert.equal(result.candidates[0].signals[1].weight, 0.85);
 
@@ -275,7 +275,7 @@ test('disambiguateResults returns normalized candidates from valid Gemini JSON',
 
   assert.equal(result.disambiguationMode, 'gemini');
   assert.equal(result.candidates.length, 1);
-  assert.equal(result.candidates[0].confidence, 92);
+  assert.equal(result.candidates[0].confidence, 83); // 92 self-reported -> shrunk
   assert.equal(result.candidates[0].sources.length, 2);
   assert.deepEqual(result.unassignedSources, [SAMPLE_SOURCES[2]]);
 });

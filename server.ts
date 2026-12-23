@@ -43,6 +43,10 @@ import type { PivotBundle } from './src/types/persontrace';
 import { registerCodebaseRoutes } from './server/routes/codebaseRoutes';
 import { registerAdminAuthRoutes } from './server/routes/adminAuthRoutes';
 import { createAdminPasscodeService } from './server/services/adminPasscode';
+import {
+  createRequireAdmin,
+  createSearchRateLimiter,
+} from './server/services/requestGuards';
 import { runQuickSearch } from './server/search/quickSearch';
 import { fetchReaderView } from './server/search/readerView';
 import {
@@ -68,7 +72,6 @@ import {
   normalizeSearxngBaseUrl,
   resolveActiveSearxngUrl,
   testSearxngConnection,
-  updateRuntimeSearxngPreferences,
 } from './server/search/searxngProvider';
 import {
   PERSONTRACE_RATE_LIMIT_MESSAGE,
@@ -87,6 +90,27 @@ const PORT = Number(process.env.PORT) || 3001;
 const APP_BUILD_VERSION = globalCacheManager.getCurrentBuildVersion();
 
 app.use(express.json({ limit: '25mb' }));
+
+// Admin auth + request guards. The loopback exception inside these guards
+// only applies when the server is bound to a loopback interface (Electron
+// spawns it with HOST=127.0.0.1); on 0.0.0.0 / hosted deploys, sensitive
+// routes require an admin session and search routes are rate-limited per IP.
+const BOUND_HOST = process.env.HOST || '0.0.0.0';
+const adminAuthService = createAdminPasscodeService({
+  hashFilePath: path.join(__dirname, 'data', 'admin-passcode.hash.json'),
+});
+const requireAdmin = createRequireAdmin(adminAuthService, { boundHost: BOUND_HOST });
+const searchRateLimiter = createSearchRateLimiter({
+  maxRequests: 60,
+  windowMs: 10 * 60 * 1000,
+  boundHost: BOUND_HOST,
+});
+app.use('/api/search', searchRateLimiter);
+app.use('/api/pivot', searchRateLimiter);
+app.use('/api/quick-search', searchRateLimiter);
+app.use('/api/searxng/test', searchRateLimiter);
+app.use('/api/health/providers', searchRateLimiter);
+app.use('/api/upload-temp-image', searchRateLimiter);
 
 function hasConfiguredGeminiKey(): boolean {
   const key = process.env.GEMINI_API_KEY;
@@ -152,7 +176,7 @@ app.get('/api/cache/status', (_req: Request, res: Response) => {
   res.json(globalCacheManager.getStatus());
 });
 
-app.get('/api/cache/export', (_req: Request, res: Response) => {
+app.get('/api/cache/export', requireAdmin, (_req: Request, res: Response) => {
   const bundle = globalCacheManager.exportBundle();
   const datePart = bundle.exportedAt.slice(0, 10);
   const safeVersion = APP_BUILD_VERSION.replace(/[^a-zA-Z0-9._-]/g, '');
@@ -162,7 +186,7 @@ app.get('/api/cache/export', (_req: Request, res: Response) => {
   res.send(JSON.stringify(bundle, null, 2));
 });
 
-app.post('/api/cache/import', (req: Request, res: Response) => {
+app.post('/api/cache/import', requireAdmin, (req: Request, res: Response) => {
   try {
     const body = (req.body || {}) as Record<string, unknown>;
     const rawMode = String(body.mode || req.query.mode || 'merge')
@@ -180,7 +204,7 @@ app.post('/api/cache/import', (req: Request, res: Response) => {
   }
 });
 
-app.delete('/api/cache/legacy', (_req: Request, res: Response) => {
+app.delete('/api/cache/legacy', requireAdmin, (_req: Request, res: Response) => {
   res.json(globalCacheManager.purgeLegacyEntries());
 });
 
@@ -196,7 +220,9 @@ app.get('/api/config/status', (req: Request, res: Response) => {
   const hasServerSerperKey = Boolean(
     process.env.SERPER_API_KEY && process.env.SERPER_API_KEY.trim() !== ''
   );
-  const hasServerSearxngUrl = Boolean(normalizeSearxngBaseUrl(process.env.SEARXNG_URL));
+  const hasServerSearxngUrl = Boolean(
+    normalizeSearxngBaseUrl(process.env.SEARXNG_URL, { allowPrivate: true })
+  );
   const hasGeminiKey = hasConfiguredGeminiKey();
   const prefs = getRuntimeSerpPreferences();
   const searxngPrefs = getRuntimeSearxngPreferences();
@@ -216,7 +242,9 @@ app.get('/api/config/status', (req: Request, res: Response) => {
 
 app.get('/api/config/searxng', (req: Request, res: Response) => {
   const activeSearxngUrl = resolveActiveSearxngUrl(req);
-  const hasServerSearxngUrl = Boolean(normalizeSearxngBaseUrl(process.env.SEARXNG_URL));
+  const hasServerSearxngUrl = Boolean(
+    normalizeSearxngBaseUrl(process.env.SEARXNG_URL, { allowPrivate: true })
+  );
   const searxngPrefs = getRuntimeSearxngPreferences();
   res.json({
     searxngConfigured: Boolean(activeSearxngUrl),
@@ -226,7 +254,7 @@ app.get('/api/config/searxng', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/config/searxng', (req: Request, res: Response) => {
+app.post('/api/config/searxng', requireAdmin, (req: Request, res: Response) => {
   const {
     clientSearxngUrl,
     searxngUrl,
@@ -239,26 +267,44 @@ app.post('/api/config/searxng', (req: Request, res: Response) => {
     searchProvider?: string;
   } = req.body || {};
 
-  const updated = updateRuntimeSearxngPreferences({
-    ...(typeof clientSearxngUrl === 'string'
-      ? { clientSearxngUrl }
+  // Validate-and-echo only: a client-supplied instance is per-request state
+  // (the UI sends it with each search), never shared server runtime state
+  // that one visitor could use to repoint everyone else's queries.
+  const requestedUrl =
+    typeof clientSearxngUrl === 'string'
+      ? clientSearxngUrl
       : typeof searxngUrl === 'string'
-        ? { clientSearxngUrl: searxngUrl }
-        : {}),
-    ...(typeof descriptionProvider === 'string'
-      ? { descriptionProvider }
-      : typeof searchProvider === 'string'
-        ? { descriptionProvider: searchProvider }
-        : {}),
-  });
-
-  const activeSearxngUrl = resolveActiveSearxngUrl(req, updated.clientSearxngUrl);
+        ? searxngUrl
+        : '';
+  const validatedUrl = requestedUrl.trim()
+    ? normalizeSearxngBaseUrl(requestedUrl)
+    : '';
+  if (requestedUrl.trim() && !validatedUrl) {
+    res.status(400).json({
+      ok: false,
+      error:
+        'Invalid SearXNG URL: must be a public http(s) instance (private/loopback targets are blocked unless SEARXNG_ALLOW_PRIVATE=true).',
+    });
+    return;
+  }
+  const requestedProvider = (descriptionProvider || searchProvider || '')
+    .trim()
+    .toLowerCase();
+  const validatedProvider = ['auto', 'searxng', 'serper', 'serpapi'].includes(
+    requestedProvider
+  )
+    ? requestedProvider
+    : getRuntimeSearxngPreferences().descriptionProvider;
+  const activeSearxngUrl = resolveActiveSearxngUrl(req, validatedUrl || undefined);
   res.json({
     ok: true,
     searxngConfigured: Boolean(activeSearxngUrl),
-    hasServerSearxngUrl: Boolean(normalizeSearxngBaseUrl(process.env.SEARXNG_URL)),
+    hasServerSearxngUrl: Boolean(
+      normalizeSearxngBaseUrl(process.env.SEARXNG_URL, { allowPrivate: true })
+    ),
     searxngUrl: activeSearxngUrl,
-    descriptionProvider: updated.descriptionProvider,
+    descriptionProvider: validatedProvider,
+    persisted: false,
   });
 });
 
@@ -428,37 +474,11 @@ app.post('/api/health/providers', async (req: Request, res: Response) => {
   });
 });
 
-app.use('/api/config/serpapi', (req: Request, _res: Response, next) => {
-  if (req.method === 'POST' && req.body && typeof req.body === 'object') {
-    const {
-      clientSearxngUrl,
-      searxngUrl,
-      descriptionProvider,
-      searchProvider,
-    } = req.body as Record<string, unknown>;
-    updateRuntimeSearxngPreferences({
-      ...(typeof clientSearxngUrl === 'string'
-        ? { clientSearxngUrl }
-        : typeof searxngUrl === 'string'
-          ? { clientSearxngUrl: searxngUrl }
-          : {}),
-      ...(typeof descriptionProvider === 'string'
-        ? { descriptionProvider }
-        : typeof searchProvider === 'string'
-          ? { descriptionProvider: searchProvider }
-          : {}),
-    });
-  }
-  next();
-});
-
-// Registers /api/config/serpapi, /api/upload-temp-image, /api/temp-image/:id, /api/image-proxy
-registerTempImageAndSerpConfigRoutes(app);
+// Registers /api/config/serpapi (POST is admin-gated, validate-and-echo),
+// /api/upload-temp-image, /api/image-proxy
+registerTempImageAndSerpConfigRoutes(app, requireAdmin);
 
 // Server-side passcode authentication & session routes
-const adminAuthService = createAdminPasscodeService({
-  hashFilePath: path.join(__dirname, 'data', 'admin-passcode.hash.json'),
-});
 registerAdminAuthRoutes(app, adminAuthService);
 
 // Live codebase telemetry & dossier routes
@@ -1601,7 +1621,7 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  const host = process.env.HOST || '0.0.0.0';
+  const host = BOUND_HOST;
   app.listen(PORT, host, () => {
     console.log(
       `Person Trace server running on http://${host === '0.0.0.0' ? 'localhost' : host}:${PORT}`

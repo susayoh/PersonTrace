@@ -378,7 +378,7 @@ test('detectSearchIntentProfile and scoreAndFilterDescriptionResults gear adult 
 });
 
 test('Bug 1: kills sepiasearch / PeerTube mirror spam, enforces 100% coverage for 2-word queries, and deduplicates by normalized title', () => {
-  assert.equal(DEFAULT_SEARXNG_INSTANCE_URL, 'https://my-searxng-w0oz.onrender.com');
+  assert.equal(DEFAULT_SEARXNG_INSTANCE_URL, ''); // no hardcoded personal instance
   assert.equal(isNoisySepiaOrPeerTubeMirrorUrl('https://p.eertu.be/w/p/abc123'), true);
   assert.equal(isNoisySepiaOrPeerTubeMirrorUrl('https://peertube.be/videos/watch/d8a64234-1234-5678-9abc-def012345678'), true);
   assert.equal(isNoisySepiaOrPeerTubeMirrorUrl('https://sepiasearch.org/search?search=test'), true);

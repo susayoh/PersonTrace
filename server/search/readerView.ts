@@ -28,8 +28,8 @@ export function isPrivateIp(ip: string): boolean {
   if (/^127\.(\d{1,3}\.){2}\d{1,3}$/.test(normalized)) return true;
   if (/^10\.(\d{1,3}\.){2}\d{1,3}$/.test(normalized)) return true;
   if (/^172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2}$/.test(normalized)) return true;
-  if (/^192\.168\.(\d{1,3}\.){2}\d{1,3}$/.test(normalized)) return true;
-  if (/^169\.254\.(\d{1,3}\.){2}\d{1,3}$/.test(normalized)) return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(normalized)) return true;
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(normalized)) return true;
   if (/^0\.0\.0\.0$/.test(normalized)) return true;
   if (normalized === '::1' || normalized === '::') return true;
   if (normalized.startsWith('fe80:')) return true;

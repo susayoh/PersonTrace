@@ -12,6 +12,7 @@ import {
   upgradeMediaThumbnailResolution,
 } from './searchUtils';
 import { extractUrlPathSlugText } from './qaEngine';
+import { normalizeSearxngBaseUrl } from './searxngProvider';
 
 // ─── Shared Quick Search Types ───────────────────────────────────────────────
 
@@ -37,7 +38,8 @@ export interface QuickSearchResultItem {
   displayDomain: string;
 }
 
-export const DEFAULT_SEARXNG_URL = 'https://my-searxng-w0oz.onrender.com';
+/** No hardcoded SearXNG instance: configure SEARXNG_URL or pass an override. */
+export const DEFAULT_SEARXNG_URL = '';
 
 export const REALISTIC_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
@@ -168,11 +170,13 @@ export function applyHideAiImageQueryExclusions(
 // ─── URL, Thumbnail & Result Normalization ───────────────────────────────────
 
 export function resolveBaseUrl(override?: string): string {
-  const raw =
-    override ||
-    (typeof process !== 'undefined' ? process.env.SEARXNG_URL : undefined) ||
-    DEFAULT_SEARXNG_URL;
-  return raw.replace(/\/+$/, '');
+  // Request-supplied overrides get SSRF validation; the operator's env
+  // instance is trusted and may be local. '' means "not configured".
+  const fromOverride = normalizeSearxngBaseUrl(override);
+  if (fromOverride) return fromOverride;
+  const envUrl =
+    typeof process !== 'undefined' ? process.env.SEARXNG_URL : undefined;
+  return normalizeSearxngBaseUrl(envUrl, { allowPrivate: true });
 }
 
 export function tabToCategory(tab: QuickSearchTab): string {

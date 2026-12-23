@@ -5,6 +5,7 @@ import {
   sanitizeSerperQuery,
   upgradeResultImageToHighRes,
 } from './serperProvider';
+import { isPrivateIp } from './readerView';
 import {
   deriveInstantVideoThumbnail,
   extractCleanUrlHostname,
@@ -105,12 +106,18 @@ const NOISY_SEPIA_PEERTUBE_HOST_PATTERNS = [
   'invidious',
 ];
 
-export const DEFAULT_SEARXNG_INSTANCE_URL = 'https://my-searxng-w0oz.onrender.com';
+/**
+ * No SearXNG instance is configured by default. Person-search queries are
+ * sensitive, so installs must explicitly choose an instance (SEARXNG_URL env
+ * or the Settings field) instead of silently sending queries to a hardcoded
+ * third-party server.
+ */
+export const DEFAULT_SEARXNG_INSTANCE_URL = '';
 
 const SEARXNG_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36 PersonTrace/1.0';
 
-let runtimeClientSearxngUrl = DEFAULT_SEARXNG_INSTANCE_URL;
+let runtimeClientSearxngUrl = '';
 let runtimeDescriptionProviderMode: DescriptionProviderMode = 'auto';
 
 export function isNoisySepiaOrPeerTubeEngineName(engineName?: string | null): boolean {
@@ -158,7 +165,7 @@ export function getRuntimeSearxngPreferences(): {
   descriptionProvider: DescriptionProviderMode;
 } {
   return {
-    clientSearxngUrl: runtimeClientSearxngUrl || DEFAULT_SEARXNG_INSTANCE_URL,
+    clientSearxngUrl: runtimeClientSearxngUrl,
     descriptionProvider: runtimeDescriptionProviderMode,
   };
 }
@@ -172,7 +179,7 @@ export function updateRuntimeSearxngPreferences(partial: {
 } {
   if (typeof partial.clientSearxngUrl === 'string') {
     const normalized = normalizeSearxngBaseUrl(partial.clientSearxngUrl);
-    runtimeClientSearxngUrl = normalized || DEFAULT_SEARXNG_INSTANCE_URL;
+    runtimeClientSearxngUrl = normalized;
   }
   if (typeof partial.descriptionProvider === 'string') {
     const clean = partial.descriptionProvider.trim().toLowerCase();
@@ -189,21 +196,87 @@ export function updateRuntimeSearxngPreferences(partial: {
 }
 
 /**
- * Strips any trailing slashes and `/search` suffix so the base SearXNG URL is normalized
- * (e.g. `https://my-searxng-w0oz.onrender.com/` -> `https://my-searxng-w0oz.onrender.com`).
+ * True for IP literals that must never be fetched server-side on behalf of a
+ * user-supplied URL: loopback, private, link-local (incl. cloud metadata
+ * 169.254.169.254), CGNAT, benchmarking, multicast, and reserved ranges.
  */
-export function normalizeSearxngBaseUrl(rawUrl?: string | null): string {
+export function isBlockedSearxngHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.home.arpa')
+  ) {
+    return true;
+  }
+  if (isPrivateIp(host)) return true;
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 0) return true; // "this network" 0.0.0.0/8
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+    if (a === 192 && b === 0) return true; // 192.0.0.0/24 + TEST-NET-1-ish
+    if (a === 192 && b === 168) return true; // private LAN
+    if (a === 169 && b === 254) return true; // link-local / cloud metadata
+    if (a === 127 || a === 10) return true; // loopback / private
+    if (a === 172 && b >= 16 && b <= 31) return true; // private
+    if (a === 198 && (b === 18 || b === 19)) return true; // benchmarking
+    if (a >= 224) return true; // multicast + reserved + broadcast
+  }
+  return false;
+}
+
+export interface NormalizeSearxngOptions {
+  /**
+   * Allow private/loopback instances. Only for operator-configured values
+   * (SEARXNG_URL env, or SEARXNG_ALLOW_PRIVATE=true) — never for URLs a
+   * request supplied, which would be an SSRF hole.
+   */
+  allowPrivate?: boolean;
+}
+
+/**
+ * Validates and normalizes a SearXNG base URL. Returns '' for anything that
+ * is not a plain http(s) URL with a public host (no credentials, no private
+ * or loopback targets unless explicitly allowed for local instances).
+ * Strips trailing slashes and a trailing `/search` path.
+ */
+export function normalizeSearxngBaseUrl(
+  rawUrl?: string | null,
+  options: NormalizeSearxngOptions = {}
+): string {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed || trimmed === 'MY_SEARXNG_URL') return '';
-  const withoutSearchPath = trimmed.replace(/\/search\/?$/i, '');
-  return withoutSearchPath.replace(/\/+$/, '');
+  const allowPrivate =
+    options.allowPrivate === true ||
+    (process.env.SEARXNG_ALLOW_PRIVATE || '').trim().toLowerCase() === 'true' ||
+    // The operator-configured env instance is trusted even if it is local.
+    trimmed.replace(/\/+$/, '') ===
+      String(process.env.SEARXNG_URL || '').trim().replace(/\/+$/, '');
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return '';
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+  if (parsed.username || parsed.password) return '';
+  if (!allowPrivate && isBlockedSearxngHost(parsed.hostname)) return '';
+  parsed.hash = '';
+  parsed.search = '';
+  parsed.pathname = parsed.pathname.replace(/\/search\/?$/i, '').replace(/\/+$/, '');
+  return parsed.toString().replace(/\/+$/, '');
 }
 
 /**
  * Resolves the active SEARXNG_URL from explicit parameter, request headers (`x-searxng-url`),
- * request body (`clientSearxngUrl` / `searxngUrl`), runtime settings, `process.env.SEARXNG_URL`,
- * or the default instance (`https://my-searxng-w0oz.onrender.com`).
- * Strips any trailing slash.
+ * request body (`clientSearxngUrl` / `searxngUrl`), or `process.env.SEARXNG_URL`.
+ * Request-supplied URLs are validated against SSRF targets; the env value is
+ * operator-configured and may point at a local instance. Returns '' when no
+ * instance is configured — there is intentionally no hardcoded default.
  */
 export function resolveActiveSearxngUrl(
   req?: {
@@ -231,14 +304,12 @@ export function resolveActiveSearxngUrl(
   );
   if (fromBody) return fromBody;
 
-  const fromEnv = normalizeSearxngBaseUrl(process.env.SEARXNG_URL);
+  const fromEnv = normalizeSearxngBaseUrl(process.env.SEARXNG_URL, {
+    allowPrivate: true,
+  });
   if (fromEnv) return fromEnv;
 
-  if (runtimeClientSearxngUrl) {
-    return runtimeClientSearxngUrl;
-  }
-
-  return DEFAULT_SEARXNG_INSTANCE_URL;
+  return '';
 }
 
 /**
@@ -738,7 +809,7 @@ export async function testSearxngConnection(params: {
       latencyMs: 0,
       resultCount: 0,
       engines: [],
-      message: 'Please enter a SearXNG Instance URL (e.g. https://my-searxng-w0oz.onrender.com).',
+      message: 'Please enter a SearXNG Instance URL (e.g. https://searx.example.com), or set SEARXNG_URL on the server.',
       error: 'Missing SearXNG Instance URL',
     };
   }

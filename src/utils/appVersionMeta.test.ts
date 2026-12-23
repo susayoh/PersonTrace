@@ -174,7 +174,7 @@ test('readCachedReleaseCheck and writeCachedReleaseCheck round-trip safely and r
   writeCachedReleaseCheck(storage, {
     checkedAt: 1_700_000_000_000,
     latestVersion: '1.0.5',
-    releaseUrl: 'https://github.com/susayoh/person-trace/releases/tag/v1.0.5',
+    releaseUrl: 'https://github.com/susayoh/PersonTrace/releases/tag/v1.0.5',
     releaseNotes: 'Bug fixes and speedups.',
     hasRelease: true,
   });

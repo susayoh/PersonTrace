@@ -144,13 +144,15 @@ const SIGNAL_STYLES: Record<EntityMatchSignalType, { label: string; className: s
 };
 
 function getConfidenceBadgeClass(confidence: number): string {
-  if (confidence >= 75) {
-    return 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300';
-  }
-  if (confidence >= 45) {
+  // Confidence is a model/heuristic estimate, not a verified probability —
+  // never paint it green ("confirmed"). Amber = stronger signals, grey = weak.
+  if (confidence >= 60) {
     return 'bg-amber-950/60 border-amber-500/40 text-amber-300';
   }
-  return 'bg-[#141311] border-[#3E3B36] text-[#C8C4BC]';
+  if (confidence >= 35) {
+    return 'bg-[#1A1917] border-[#4A463F] text-[#D8D3C8]';
+  }
+  return 'bg-[#141311] border-[#3E3B36] text-[#A6A29A]';
 }
 
 function loadHistory(): PersonTraceHistoryRecord[] {
@@ -1243,6 +1245,14 @@ export default function App() {
                         <div className="text-[11px] text-[#8E8A82]">
                           Drag &amp; drop a PNG, JPEG, or WebP image to compute its 64-bit perceptual hash locally.
                         </div>
+                        <div className="text-[11px] text-[#8E8A82] mt-1">
+                          Privacy: reverse-image lookup uploads this photo to a third-party
+                          host (ImgBB, auto-deletes in ~10 min, or Litterbox, ~1 hour) so
+                          Google Lens / Yandex can fetch it. Seed identifiers are also sent
+                          to the search providers you have configured (SearXNG, Serper,
+                          SerpApi, Gemini) and to public pivot sources (GitHub, Reddit,
+                          Gravatar, PGP keyservers, RDAP, Wayback).
+                        </div>
                       </>
                     )}
                   </div>
@@ -1929,7 +1939,7 @@ export default function App() {
                                             candidate.confidence
                                           )}`}
                                         >
-                                          {candidate.confidence}% confidence
+                                          ~{candidate.confidence}% est. confidence
                                         </span>
                                         {isSelected && (
                                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/50 text-[10px] font-mono text-[#D97757]">

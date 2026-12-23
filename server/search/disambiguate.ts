@@ -388,7 +388,9 @@ export function buildDeterministicFallbackDisambiguation(
     Math.min(16, matchedHandleSet.size * 10) +
     Math.min(18, matchedOrgSet.size * 7) +
     Math.min(12, matchedSources.length * 1.5);
-  const confidence = Math.max(45, Math.min(92, Math.round(35 + weightBonus)));
+  // Heuristic estimate, not a probability: no artificial floor (a name-only
+  // cluster must look weak) and capped below "certain" even with every signal.
+  const confidence = Math.max(0, Math.min(85, Math.round(15 + weightBonus)));
 
   const summaryBits: string[] = [];
   summaryBits.push(`Clustered ${matchedSources.length} corroborating public sources`);
@@ -465,7 +467,9 @@ export function normalizeDisambiguationResult(
       typeof c.confidence === 'number' && Number.isFinite(c.confidence) ? c.confidence : 0;
     const scaledConfidence =
       rawConfidence > 0 && rawConfidence <= 1 ? rawConfidence * 100 : rawConfidence;
-    const confidence = Math.max(0, Math.min(100, Math.round(scaledConfidence)));
+    // Model-self-reported confidence is uncalibrated: shrink it and cap it
+    // below certainty so it is never presented as a verified probability.
+    const confidence = Math.max(0, Math.min(90, Math.round(scaledConfidence * 0.9)));
 
     const label =
       typeof c.label === 'string' && c.label.trim()

@@ -15,7 +15,7 @@ const DEFAULT_FETCH_TIMEOUT_MS = 4500;
 const DEFAULT_DNS_TIMEOUT_MS = 4000;
 const DEFAULT_RDAP_TIMEOUT_MS = 7500;
 const DEFAULT_WAYBACK_TIMEOUT_MS = 7500;
-const POLITE_USER_AGENT = 'PersonTrace-OSINT-Research/1.0 (+https://github.com/susayoh/person-trace)';
+const POLITE_USER_AGENT = 'PersonTrace-OSINT-Research/1.0 (+https://github.com/susayoh/PersonTrace)';
 
 const DISPOSABLE_EMAIL_DOMAINS = new Set([
   'mailinator.com',

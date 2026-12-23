@@ -62,7 +62,7 @@
       {
         "provider": "github",
         "owner": "susayoh",
-        "repo": "person-trace",
+        "repo": "PersonTrace",
         "releaseType": "release"
       }
     ],

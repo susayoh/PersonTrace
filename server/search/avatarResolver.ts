@@ -20,7 +20,7 @@ export interface ResolveSubjectAvatarOptions {
 const DEFAULT_TIMEOUT_MS = 3500;
 const WIKIPEDIA_SUMMARY_BASE = 'https://en.wikipedia.org/api/rest_v1/page/summary/';
 const WIKIPEDIA_USER_AGENT =
-  'PersonTrace/1.2 (Open-Source OSINT Research Tool; https://github.com/susayoh/person-trace)';
+  'PersonTrace/1.2 (Open-Source OSINT Research Tool; https://github.com/susayoh/PersonTrace)';
 
 const NON_ARTICLE_WIKI_PREFIXES = new Set([
   'special',

@@ -8,5 +8,6 @@ coverage/
 !.env.example
 dist-server/
 release/
-data/runtime-cache.json
-data/admin-passcode.hash.json
+# Runtime caches can contain results about people — never commit them.
+data/*.json
+!data/seed-cache.json

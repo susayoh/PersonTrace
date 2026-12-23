@@ -62,7 +62,7 @@ test('disambiguateResults retries transient 503 and falls back to backup Gemini 
   assert.equal(res.disambiguationMode, 'gemini');
   assert.equal(res.disambiguationModel, 'gemini-helium');
   assert.equal(res.candidates.length, 1);
-  assert.equal(res.candidates[0].confidence, 88);
+  assert.equal(res.candidates[0].confidence, 79); // 88 self-reported -> shrunk x0.9
 });
 
 test('pivotEmail detects OpenPGP key fingerprint from Ubuntu HKP response', async () => {
