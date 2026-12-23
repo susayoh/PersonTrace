@@ -108,6 +108,7 @@ import {
 } from './utils/pdfExporter';
 import { formatCompactBytes } from './utils/searchHelpers';
 import { APP_VERSION_META } from './utils/appVersionMeta';
+import { confidenceBand } from './utils/confidenceCalibration';
 
 const HISTORY_STORAGE_KEY = 'persontrace_history_v1';
 const SEARXNG_STORAGE_KEY = 'persontrace_searxng_url_v1';
@@ -1935,11 +1936,13 @@ export default function App() {
                                           {candidate.label}
                                         </h4>
                                         <span
+                                          title={confidenceBand(candidate.confidence).description}
                                           className={`px-2 py-0.5 rounded border text-[10px] font-mono font-semibold ${getConfidenceBadgeClass(
                                             candidate.confidence
                                           )}`}
                                         >
-                                          ~{candidate.confidence}% est. confidence
+                                          {confidenceBand(candidate.confidence).label} · ~
+                                          {candidate.confidence}% est. confidence
                                         </span>
                                         {isSelected && (
                                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/50 text-[10px] font-mono text-[#D97757]">

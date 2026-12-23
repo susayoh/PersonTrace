@@ -6,6 +6,11 @@ import {
   normalizeCleanDomain,
 } from '../../src/utils/entityExtractors';
 import { redactSecretQueryParams } from './serperProvider';
+import {
+  calibrateDeterministicConfidence,
+  calibrateGeminiConfidence,
+  hasNegativeIdentityCue,
+} from '../../src/utils/confidenceCalibration';
 import type {
   CandidateProfile,
   DisambiguatedSource,
@@ -212,11 +217,94 @@ export function buildFallbackDisambiguation(
   };
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Whole-token containment: alias "samortiz" must not match "samanthaortiz". */
+function containsToken(textLower: string, token: string): boolean {
+  if (!token) return false;
+  return new RegExp(`(?<![a-z0-9_])${escapeRegExp(token)}(?![a-z0-9_])`).test(textLower);
+}
+
+const NICKNAMES: Record<string, string[]> = {
+  james: ['jim', 'jimmy', 'jamie'], katherine: ['kat', 'kate', 'kathy', 'kitty'],
+  robert: ['bob', 'rob', 'bobby'], william: ['bill', 'will', 'billy', 'liam'],
+  elizabeth: ['liz', 'betty', 'beth', 'eliza'], michael: ['mike', 'mick'],
+  david: ['dave'], stephen: ['steve'], steven: ['steve'], thomas: ['tom', 'tommy'],
+  samuel: ['sam'], samantha: ['sam'], alexander: ['alex'], alexandra: ['alex'],
+  christopher: ['chris'], christina: ['chris', 'tina'], joseph: ['joe', 'joey'],
+  benjamin: ['ben'], daniel: ['dan', 'danny'], matthew: ['matt'],
+  nicholas: ['nick'], patrick: ['pat'], patricia: ['pat', 'patty'],
+  susan: ['sue'], deborah: ['deb'], kimberly: ['kim'], timothy: ['tim'],
+  edward: ['ed', 'ted', 'eddie'], theodore: ['ted', 'theo'], john: ['jack', 'johnny'],
+  margaret: ['peggy', 'maggie'], richard: ['rick', 'dick', 'rich'],
+  lawrence: ['larry'], gerald: ['jerry'], andrew: ['andy', 'drew'],
+  anthony: ['tony'], stephanie: ['steph'], victoria: ['vicky', 'tori'],
+  rebecca: ['becky'], abigail: ['abby'], joshua: ['josh'], zachary: ['zach'],
+  nathan: ['nate'], lucas: ['luke'], jennifer: ['jen', 'jenny'],
+  jessica: ['jess'], amanda: ['mandy'], jonathan: ['jon'], frederick: ['fred'],
+  albert: ['al', 'bert'], alfred: ['al', 'fred'], walter: ['walt'],
+  harold: ['harry'], henry: ['harry', 'hank'], charles: ['chuck', 'charlie'],
+  francis: ['frank'], eleanor: ['ellie', 'nora'], penelope: ['penny'],
+  isabella: ['bella', 'izzy'], olivia: ['liv'], sophia: ['sophie'],
+};
+
+/** True when `variant` plausibly is the same first name as `seedFirst`. */
+function isFirstNameVariant(seedFirst: string, variant: string): boolean {
+  if (!seedFirst || !variant) return false;
+  if (variant === seedFirst) return true;
+  if ((NICKNAMES[seedFirst] || []).includes(variant)) return true;
+  // Prefix / transliteration variants: Kat~Katherine, Yousef~Yusuf (shared
+  // 3-letter onset), Ana~Anna.
+  if (variant.length >= 3 && seedFirst.startsWith(variant)) return true;
+  if (seedFirst.length >= 3 && variant.startsWith(seedFirst)) return true;
+  if (variant.length < 4 || seedFirst.length < 4) return false;
+  if (variant[0] !== seedFirst[0]) return false;
+  // Small edit distance only: Yousef~Yusuf yes, Martin~Marcus no.
+  const dp = Array.from({ length: variant.length + 1 }, (_, i) => i);
+  for (let j = 1; j <= seedFirst.length; j++) {
+    let prev = dp[0];
+    dp[0] = j;
+    for (let i = 1; i <= variant.length; i++) {
+      const cur = dp[i];
+      dp[i] = Math.min(
+        dp[i] + 1,
+        dp[i - 1] + 1,
+        prev + (variant[i - 1] === seedFirst[j - 1] ? 0 : 1)
+      );
+      prev = cur;
+    }
+  }
+  return dp[variant.length] <= 2;
+}
+
+interface SourceAnalysis {
+  src: DisambiguatedSource;
+  textLower: string;
+  emailHit: boolean;
+  domainHit: boolean;
+  aliasHit: boolean;
+  strongSeed: boolean;
+  nameHit: boolean;
+  nameConflict: boolean;
+  negativeCue: boolean;
+  orgs: string[];
+  roles: string[];
+  handles: string[];
+}
+
 /**
  * Deterministic TypeScript fallback clusterer used when Gemini is unavailable, errors,
  * times out, or returns zero candidates for non-empty search hits.
- * Groups sources that share corroborating identifiers (email, alias, domain, extracted
- * @handles, or recurring organizations/roles) into a confidence-scored Candidate Profile.
+ *
+ * Clustering is anchored on seed identifiers when they exist: a source with an
+ * exact email / seed-domain host / exact alias token anchors the cluster, and
+ * other sources join only if they share context (org/handle, or role with no
+ * competing org) with the anchored set. Without anchors (name-only seed), the
+ * largest internally-consistent org/handle group wins and the rest stay
+ * unassigned instead of merging every homonym into one candidate. Confidence
+ * comes from `calibrateDeterministicConfidence`, tuned on eval/confidence.
  */
 export function buildDeterministicFallbackDisambiguation(
   seed: Partial<PersonSeedInput>,
@@ -235,106 +323,195 @@ export function buildDeterministicFallbackDisambiguation(
   const seedAlias = (seed.alias || '').trim().replace(/^@+/, '').toLowerCase();
   const seedEmail = (seed.email || '').trim().toLowerCase();
   const seedDomain = normalizeCleanDomain(seed.domain, seed.domain);
-
-  const discovered = extractDiscoveredIdentifiers(cleanedSources, seedName);
-  const handleCounts = new Map<string, number>();
-  for (const h of discovered.handles) {
-    handleCounts.set(h.handle, h.sourceCount);
-  }
-
-  const topOrgs = discovered.orgs.slice(0, 6);
-  const topRoles = discovered.roles.slice(0, 4);
-
-  // Score each source on corroborating signals (never merging on bare name alone)
-  const matchedSources: DisambiguatedSource[] = [];
-  const unmatchedSources: DisambiguatedSource[] = [];
-  const matchedOrgSet = new Set<string>();
-  const matchedRoleSet = new Set<string>();
-  const matchedHandleSet = new Set<string>();
-  let emailMatched = false;
-  let domainMatched = false;
-
-  const isReferenceDomain = (dom: string) =>
-    dom.includes('wikipedia.org') || dom.includes('britannica.com') || dom.includes('crunchbase.com');
+  const seedHasIdentifiers = Boolean(seedAlias || seedEmail || seedDomain);
+  const aliasOnlySeed = Boolean(seedAlias && !seedName && !seedEmail && !seedDomain);
 
   const seedNameLower = seedName.toLowerCase();
   const seedNameTokens = seedNameLower.split(/\s+/).filter((t) => t.length >= 2);
+  const discovered = extractDiscoveredIdentifiers(cleanedSources, seedName);
+  const topOrgs = discovered.orgs
+    .filter((org) => !['GitHub', 'Reddit'].includes(org))
+    .slice(0, 6);
+  const topRoles = discovered.roles.slice(0, 4);
+  const handleCounts = new Map(discovered.handles.map((h) => [h.handle, h.sourceCount]));
 
-  for (const src of cleanedSources) {
+  const analyses: SourceAnalysis[] = cleanedSources.map((src) => {
     const text = `${src.title} ${src.snippet}`;
     const textLower = text.toLowerCase();
     const srcDom = normalizeCleanDomain(src.url, src.domain);
-    let score = 0;
 
-    if (seedEmail && textLower.includes(seedEmail)) {
-      score += 3;
-      emailMatched = true;
-    }
-    if (seedDomain && (srcDom === seedDomain || srcDom.endsWith(`.${seedDomain}`) || textLower.includes(seedDomain))) {
-      score += 3;
-      domainMatched = true;
-    }
-    if (seedAlias && textLower.includes(seedAlias)) {
-      score += 2;
-      matchedHandleSet.add(seedAlias);
-    }
+    const emailHit = Boolean(seedEmail && containsToken(textLower, seedEmail));
+    // Domain evidence means the source is *hosted* on the seed domain (or a
+    // subdomain). Merely mentioning the domain in a snippet is not evidence —
+    // unrelated articles and lookalike domains do that.
+    const domainHit = Boolean(
+      seedDomain && (srcDom === seedDomain || srcDom.endsWith(`.${seedDomain}`))
+    );
+    const srcHandles = extractHandlesFromSources([src], 4).map((h) => h.handle);
+    const aliasHit = Boolean(
+      seedAlias && (containsToken(textLower, seedAlias) || srcHandles.includes(seedAlias))
+    );
 
-    const srcHandles = extractHandlesFromSources([src], 4);
-    for (const h of srcHandles) {
-      // Strongly match handles that appear in seed or belong directly to a profile URL / X title
-      const isProfileLike =
-        srcDom === 'x.com' ||
-        srcDom === 'twitter.com' ||
-        srcDom === 'github.com' ||
-        srcDom === 'gitlab.com' ||
-        srcDom === 'linkedin.com' ||
-        srcDom === 'keybase.io';
-      const matchesSeedName =
-        seedNameTokens.length > 0 &&
-        seedNameTokens.some((tok) => h.handle.includes(tok.slice(0, 3)));
-      if ((handleCounts.get(h.handle) || 0) >= 2 || (isProfileLike && matchesSeedName)) {
-        score += 2;
-        matchedHandleSet.add(h.handle);
-      }
-    }
-
-    let orgHit = false;
-    for (const org of topOrgs) {
-      if (textLower.includes(org.toLowerCase())) {
-        score += 2;
-        matchedOrgSet.add(org);
-        orgHit = true;
-      }
-    }
-
-    let roleHit = false;
-    for (const role of topRoles) {
-      if (new RegExp(`\\b${role.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text)) {
-        score += 1;
-        matchedRoleSet.add(role);
-        roleHit = true;
-      }
-    }
-
-    const mentionsFullName =
+    let nameHit =
       seedNameLower.length > 0 &&
       (textLower.includes(seedNameLower) ||
-        (seedNameTokens.length >= 2 && seedNameTokens.every((tok) => textLower.includes(tok))));
-
-    // Include authoritative bio/reference pages for the seed subject when corroborated by org/role or handles
-    if (isReferenceDomain(srcDom) && mentionsFullName && (orgHit || roleHit || cleanedSources.length >= 4)) {
-      score += 2;
+        (seedNameTokens.length >= 2 && seedNameTokens.every((tok) => containsToken(textLower, tok))));
+    if (!nameHit && seedNameTokens.length >= 2) {
+      // Nickname / spelling variant of the first name with the same surname.
+      const surname = seedNameTokens[seedNameTokens.length - 1];
+      const before = new RegExp(`([a-z][a-z'-]+)\\s+${escapeRegExp(surname)}\\b`).exec(textLower);
+      if (before && isFirstNameVariant(seedNameTokens[0], before[1])) nameHit = true;
     }
 
-    if (score >= 2) {
-      matchedSources.push(src);
-    } else {
-      unmatchedSources.push(src);
+    // "Martin Webb" is not seed "Marcus Webb" just because the handle matches:
+    // same surname preceded by a different first name, seed first name absent.
+    let nameConflict = false;
+    if (seedNameTokens.length >= 2 && !containsToken(textLower, seedNameTokens[0])) {
+      const surname = seedNameTokens[seedNameTokens.length - 1];
+      const before = new RegExp(`([a-z][a-z'-]+)\\s+${escapeRegExp(surname)}\\b`).exec(textLower);
+      if (before && !isFirstNameVariant(seedNameTokens[0], before[1]) && before[1].length > 1) {
+        nameConflict = true;
+      }
+    }
+
+    const orgs = topOrgs.filter((org) =>
+      containsToken(textLower, org.toLowerCase().split(/\s+/)[0])
+    );
+    const roles = topRoles.filter((role) =>
+      new RegExp(`\\b${escapeRegExp(role)}\\b`, 'i').test(text)
+    );
+    const isProfileLike = [
+      'x.com',
+      'twitter.com',
+      'github.com',
+      'gitlab.com',
+      'linkedin.com',
+      'keybase.io',
+    ].includes(srcDom);
+    const handles = srcHandles.filter(
+      (h) =>
+        (handleCounts.get(h) || 0) >= 2 ||
+        h === seedAlias ||
+        (isProfileLike &&
+          seedNameTokens.some((tok) => h.includes(tok.slice(0, 3))))
+    );
+
+    return {
+      src,
+      textLower,
+      emailHit,
+      domainHit,
+      aliasHit,
+      // An alias hit on a source that names a different person is not an anchor.
+      strongSeed: emailHit || domainHit || (aliasHit && !nameConflict),
+      nameHit,
+      nameConflict,
+      negativeCue: hasNegativeIdentityCue(text),
+      orgs,
+      roles,
+      handles,
+    };
+  });
+
+  const eligible = analyses.filter((a) => !a.negativeCue);
+  const anchors = eligible.filter((a) => a.strongSeed);
+
+  let matched: SourceAnalysis[] = [];
+
+  if (anchors.length > 0) {
+    // Context vocabulary of the anchored set. An org mentioned as a *former*
+    // employer ("previously at Northlab") is not current shared context.
+    const anchoredOrgs = new Set<string>();
+    const anchoredRoles = new Set<string>();
+    const anchoredHandles = new Set<string>();
+    for (const a of anchors) {
+      for (const org of a.orgs) {
+        const former = new RegExp(
+          `\\b(?:previously|formerly|ex-)\\b[^.]{0,40}${escapeRegExp(org.toLowerCase().split(/\\s+/)[0])}`
+        ).test(a.textLower);
+        if (!former) anchoredOrgs.add(org);
+      }
+      a.roles.forEach((r) => anchoredRoles.add(r));
+      a.handles.forEach((h) => anchoredHandles.add(h));
+    }
+
+    matched = eligible.filter((a) => {
+      if (a.strongSeed) return true;
+      if (a.nameConflict) return false;
+      const sharesOrg = a.orgs.some((o) => anchoredOrgs.has(o));
+      const sharesHandle = a.handles.some((h) => anchoredHandles.has(h) && h !== seedAlias);
+      const sharesRole = a.roles.some((r) => anchoredRoles.has(r));
+      const hasCompetingOrg = a.orgs.some((o) => !anchoredOrgs.has(o));
+      if ((sharesOrg || sharesHandle) && (a.nameHit || aliasOnlySeed)) return true;
+      // Role-only corroboration is weak and generic ("Engineer"): accept it
+      // only with a name mention and no competing employer attached.
+      if (sharesRole && a.nameHit && !hasCompetingOrg) return true;
+      return false;
+    });
+  } else {
+    // No seed-identifier anchor. Cluster by shared org/handle context plus a
+    // name mention, and keep only the strongest group so distinct homonym
+    // clusters are never merged into one candidate.
+    const contextual = eligible.filter(
+      (a) =>
+        !a.nameConflict &&
+        (aliasOnlySeed || a.nameHit || !seedName) &&
+        (a.orgs.length > 0 || a.handles.length > 0 || a.roles.length > 0)
+    );
+    const groups = new Map<string, SourceAnalysis[]>();
+    for (const a of contextual) {
+      const key = a.orgs[0] || a.handles[0] || a.roles[0] || 'name-only';
+      const group = groups.get(key) || [];
+      group.push(a);
+      groups.set(key, group);
+    }
+    const ranked = Array.from(groups.values()).sort((g1, g2) => {
+      const score = (g: SourceAnalysis[]) =>
+        g.length * 2 +
+        g.reduce((s, a) => s + a.orgs.length + a.handles.length, 0);
+      return score(g2) - score(g1);
+    });
+    matched = ranked[0] || [];
+
+    // Alias-only seed: a reused handle with no shared context beyond the
+    // handle itself is not one person. Require a shared role/org/name token.
+    if (aliasOnlySeed && matched.length >= 2) {
+      const roleCounts = new Map<string, number>();
+      const orgCounts = new Map<string, number>();
+      for (const a of matched) {
+        a.roles.forEach((r) => roleCounts.set(r, (roleCounts.get(r) || 0) + 1));
+        a.orgs.forEach((o) => orgCounts.set(o, (orgCounts.get(o) || 0) + 1));
+      }
+      const hasSharedContext =
+        Array.from(roleCounts.values()).some((n) => n >= 2) ||
+        Array.from(orgCounts.values()).some((n) => n >= 2);
+      if (!hasSharedContext) matched = [];
+    }
+
+    // Pure name-only mentions: surface as a weak cluster rather than nothing,
+    // but only when the full name actually appears in >= 2 sources.
+    if (matched.length < 2 && seedName) {
+      const nameOnly = eligible.filter((a) => a.nameHit && !a.nameConflict);
+      if (nameOnly.length >= 2) matched = nameOnly;
     }
   }
 
-  // Only emit a primary candidate cluster when >= 2 corroborating sources agree
-  if (matchedSources.length < 2) {
+  if (aliasOnlySeed && matched.length >= 2) {
+    // A reused handle with no shared role/org/name context beyond the handle
+    // itself is several people, not one candidate.
+    const roleCounts = new Map<string, number>();
+    const orgCounts = new Map<string, number>();
+    for (const a of matched) {
+      a.roles.forEach((r) => roleCounts.set(r, (roleCounts.get(r) || 0) + 1));
+      a.orgs.forEach((o) => orgCounts.set(o, (orgCounts.get(o) || 0) + 1));
+    }
+    const hasSharedContext =
+      Array.from(roleCounts.values()).some((n) => n >= 2) ||
+      Array.from(orgCounts.values()).some((n) => n >= 2);
+    if (!hasSharedContext) matched = [];
+  }
+
+  if (matched.length < 2) {
     return {
       querySeed: formatQuerySeed(seed),
       candidates: [],
@@ -344,6 +521,24 @@ export function buildDeterministicFallbackDisambiguation(
     };
   }
 
+  const matchedUrls = new Set(matched.map((a) => a.src.url));
+  const unmatchedSources = cleanedSources.filter((s) => !matchedUrls.has(s.url));
+  const competingNameSources = analyses.filter(
+    (a) => a.nameHit && !matchedUrls.has(a.src.url)
+  ).length;
+
+  const emailMatched = matched.some((a) => a.emailHit);
+  const domainMatched = matched.some((a) => a.domainHit);
+  const aliasMatched = matched.some((a) => a.aliasHit && !a.nameConflict);
+  const matchedOrgs = Array.from(new Set(matched.flatMap((a) => a.orgs)));
+  const matchedRoles = Array.from(new Set(matched.flatMap((a) => a.roles)));
+  const matchedHandles = Array.from(
+    new Set([
+      ...matched.flatMap((a) => a.handles),
+      ...(aliasMatched && seedAlias ? [seedAlias] : []),
+    ])
+  );
+
   const signals: EntityMatchSignal[] = [];
   if (emailMatched && seedEmail) {
     signals.push({ type: 'exact_email', value: seedEmail, weight: 0.96 });
@@ -351,19 +546,19 @@ export function buildDeterministicFallbackDisambiguation(
   if (domainMatched && seedDomain) {
     signals.push({ type: 'domain_match', value: seedDomain, weight: 0.86 });
   }
-  for (const h of Array.from(matchedHandleSet).slice(0, 3)) {
+  for (const h of matchedHandles.slice(0, 3)) {
     signals.push({ type: 'username_match', value: `@${h}`, weight: 0.84 });
   }
-  for (const org of Array.from(matchedOrgSet).slice(0, 3)) {
+  for (const org of matchedOrgs.slice(0, 3)) {
     signals.push({ type: 'employer', value: org, weight: 0.72 });
   }
   if (signals.length === 0 && seedName) {
     signals.push({ type: 'name_only', value: seedName, weight: 0.3 });
   }
 
-  const primaryRoles = Array.from(matchedRoleSet).slice(0, 4);
-  const primaryOrgs = Array.from(matchedOrgSet).slice(0, 4);
-  const primaryHandles = Array.from(matchedHandleSet).slice(0, 6);
+  const primaryRoles = matchedRoles.slice(0, 4);
+  const primaryOrgs = matchedOrgs.slice(0, 4);
+  const primaryHandles = matchedHandles.slice(0, 6);
 
   const labelSuffixParts: string[] = [];
   if (primaryRoles[0] && primaryOrgs[0]) {
@@ -376,26 +571,42 @@ export function buildDeterministicFallbackDisambiguation(
     labelSuffixParts.push(`@${primaryHandles[0]}`);
   }
 
-  const displayName = seedName || (primaryHandles[0] ? `@${primaryHandles[0]}` : seedDomain || seedEmail || 'Primary Subject');
+  const displayName =
+    seedName ||
+    (primaryHandles[0] ? `@${primaryHandles[0]}` : seedDomain || seedEmail || 'Primary Subject');
   const label =
     labelSuffixParts.length > 0
       ? `${displayName} — ${labelSuffixParts.join(' · ')}`
       : displayName;
 
-  const weightBonus =
-    (emailMatched ? 18 : 0) +
-    (domainMatched ? 14 : 0) +
-    Math.min(16, matchedHandleSet.size * 10) +
-    Math.min(18, matchedOrgSet.size * 7) +
-    Math.min(12, matchedSources.length * 1.5);
-  // Heuristic estimate, not a probability: no artificial floor (a name-only
-  // cluster must look weak) and capped below "certain" even with every signal.
-  const confidence = Math.max(0, Math.min(85, Math.round(15 + weightBonus)));
+  const confidence = calibrateDeterministicConfidence({
+    emailMatched,
+    domainMatched,
+    aliasMatched,
+    strongSeedSources: matched.filter((a) => a.strongSeed).length,
+    matchedSources: matched.length,
+    nameMentionRatio: seedName
+      ? matched.filter((a) => a.nameHit).length / matched.length
+      : 0.5,
+    sharedOrgCount: matchedOrgs.length,
+    sharedRoleCount: matchedRoles.length,
+    recurringHandleCount: matchedHandles.length,
+    competingNameSources,
+    seedHasIdentifiers,
+    aliasOnlySeed,
+  });
 
   const summaryBits: string[] = [];
-  summaryBits.push(`Clustered ${matchedSources.length} corroborating public sources`);
-  if (primaryOrgs.length > 0) summaryBits.push(`associated with ${primaryOrgs.slice(0, 3).join(', ')}`);
-  if (primaryHandles.length > 0) summaryBits.push(`including handle${primaryHandles.length > 1 ? 's' : ''} ${primaryHandles.slice(0, 3).map((h) => `@${h}`).join(', ')}`);
+  summaryBits.push(`Clustered ${matched.length} corroborating public sources`);
+  if (primaryOrgs.length > 0)
+    summaryBits.push(`associated with ${primaryOrgs.slice(0, 3).join(', ')}`);
+  if (primaryHandles.length > 0)
+    summaryBits.push(
+      `including handle${primaryHandles.length > 1 ? 's' : ''} ${primaryHandles
+        .slice(0, 3)
+        .map((h) => `@${h}`)
+        .join(', ')}`
+    );
   const summary = `${summaryBits.join(' ')}.`;
 
   const candidate: CandidateProfile = {
@@ -411,7 +622,7 @@ export function buildDeterministicFallbackDisambiguation(
     usernames: primaryHandles,
     avatarUrls: [],
     signals: signals.slice(0, 8),
-    sources: matchedSources,
+    sources: matched.map((a) => a.src),
   };
 
   return {
@@ -465,11 +676,15 @@ export function normalizeDisambiguationResult(
 
     const rawConfidence =
       typeof c.confidence === 'number' && Number.isFinite(c.confidence) ? c.confidence : 0;
-    const scaledConfidence =
-      rawConfidence > 0 && rawConfidence <= 1 ? rawConfidence * 100 : rawConfidence;
-    // Model-self-reported confidence is uncalibrated: shrink it and cap it
-    // below certainty so it is never presented as a verified probability.
-    const confidence = Math.max(0, Math.min(90, Math.round(scaledConfidence * 0.9)));
+    // Model-self-reported confidence is uncalibrated: shrink it and cap it by
+    // the strongest signal actually cited (see confidenceCalibration.ts,
+    // tuned on eval/confidence) so name/employer-only matches can never
+    // present as high confidence.
+    const confidence = calibrateGeminiConfidence(
+      rawConfidence,
+      signals,
+      sources.map((s) => `${s.title} ${s.snippet}`)
+    );
 
     const label =
       typeof c.label === 'string' && c.label.trim()

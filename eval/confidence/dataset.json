@@ -1,0 +1,1639 @@
+{
+  "version": 1,
+  "description": "Synthetic labeled cases for PersonTrace confidence calibration. All people, organizations, emails and domains are fictional. samePerson is ground truth for whether a source describes the seed person. recordedGemini payloads are hand-written fixtures replayed offline through normalizeDisambiguationResult.",
+  "cases": [
+    {
+      "id": "clear-01",
+      "category": "clear-match",
+      "description": "Name+alias+email+domain all corroborate; one homonym.",
+      "seed": {
+        "fullName": "Mira Solace",
+        "alias": "mirasolace",
+        "email": "mira@mirasolace.dev",
+        "domain": "mirasolace.dev"
+      },
+      "sources": [
+        {
+          "title": "Mira Solace (@mirasolace) / X",
+          "url": "https://x.com/mirasolace",
+          "snippet": "Software Engineer at Northwind Labs. Building data tools.",
+          "domain": "x.com",
+          "samePerson": true
+        },
+        {
+          "title": "Mira Solace \u2014 personal site",
+          "url": "https://mirasolace.dev/about",
+          "snippet": "Contact mira@mirasolace.dev. Mira Solace is a Software Engineer.",
+          "domain": "mirasolace.dev",
+          "samePerson": true
+        },
+        {
+          "title": "Mira Solace \u00b7 GitHub",
+          "url": "https://github.com/mirasolace",
+          "snippet": "Mira Solace, Software Engineer at Northwind Labs.",
+          "domain": "github.com",
+          "samePerson": true
+        },
+        {
+          "title": "Mira Solace, realtor",
+          "url": "https://harborhomes.example/agents/mira-solace",
+          "snippet": "Mira Solace sells homes in Portland.",
+          "domain": "harborhomes.example",
+          "samePerson": false
+        }
+      ],
+      "recordedGemini": {
+        "querySeed": "Mira Solace \u2014 Software Engineer",
+        "candidates": [
+          {
+            "id": "cand_g1",
+            "label": "Mira Solace \u2014 Software Engineer",
+            "confidence": 96,
+            "summary": "Recorded fixture.",
+            "locations": [],
+            "roles": [],
+            "usernames": [],
+            "avatarUrls": [],
+            "signals": [
+              {
+                "type": "exact_email",
+                "value": "mira@mirasolace.dev",
+                "weight": 0.97
+              },
+              {
+                "type": "username_match",
+                "value": "mirasolace",
+                "weight": 0.9
+              }
+            ],
+            "sources": [
+              {
+                "title": "Mira Solace (@mirasolace) / X",
+                "url": "https://x.com/mirasolace",
+                "snippet": "Software Engineer at Northwind Labs. Building data tools.",
+                "domain": "x.com"
+              },
+              {
+                "title": "Mira Solace \u2014 personal site",
+                "url": "https://mirasolace.dev/about",
+                "snippet": "Contact mira@mirasolace.dev. Mira Solace is a Software Engineer.",
+                "domain": "mirasolace.dev"
+              },
+              {
+                "title": "Mira Solace \u00b7 GitHub",
+                "url": "https://github.com/mirasolace",
+                "snippet": "Mira Solace, Software Engineer at Northwind Labs.",
+                "domain": "github.com"
+              }
+            ]
+          }
+        ],
+        "unassignedSources": []
+      }
+    },
+    {
+      "id": "clear-02",
+      "category": "clear-match",
+      "description": "Name+employer+role repeated across news/bio; no identifiers in seed.",
+      "seed": {
+        "fullName": "Tomas Reyes"
+      },
+      "sources": [
+        {
+          "title": "Tomas Reyes \u2014 Wikipedia",
+          "url": "https://en.wikipedia.org/wiki/Tomas_Reyes",
+          "snippet": "Tomas Reyes is CEO of Helios Grid, a solar storage company.",
+          "domain": "en.wikipedia.org",
+          "samePerson": true
+        },
+        {
+          "title": "Tomas Reyes leads Helios Grid expansion",
+          "url": "https://energynews.example/helios-grid",
+          "snippet": "CEO Tomas Reyes said Helios Grid will hire 200 people.",
+          "domain": "energynews.example",
+          "samePerson": true
+        },
+        {
+          "title": "Interview: Tomas Reyes of Helios Grid",
+          "url": "https://founders.example/tomas-reyes",
+          "snippet": "Tomas Reyes, CEO of Helios Grid, on grid batteries.",
+          "domain": "founders.example",
+          "samePerson": true
+        },
+        {
+          "title": "Tomas Reyes, chef",
+          "url": "https://foodblog.example/tomas-reyes",
+          "snippet": "Chef Tomas Reyes opened a taco truck in Austin.",
+          "domain": "foodblog.example",
+          "samePerson": false
+        }
+      ],
+      "recordedGemini": {
+        "querySeed": "Tomas Reyes \u2014 CEO, Helios Grid",
+        "candidates": [
+          {
+            "id": "cand_g1",
+            "label": "Tomas Reyes \u2014 CEO, Helios Grid",
+            "confidence": 98,
+            "summary": "Recorded fixture.",
+            "locations": [],
+            "roles": [],
+            "usernames": [],
+            "avatarUrls": [],
+            "signals": [
+              {
+                "type": "employer",
+                "value": "Helios Grid",
+                "weight": 0.85
+              }
+            ],
+            "sources": [
+              {
+                "title": "Tomas Reyes \u2014 Wikipedia",
+                "url": "https://en.wikipedia.org/wiki/Tomas_Reyes",
+                "snippet": "Tomas Reyes is CEO of Helios Grid, a solar storage company.",
+                "domain": "en.wikipedia.org"
+              },
+              {
+                "title": "Tomas Reyes leads Helios Grid expansion",
+                "url": "https://energynews.example/helios-grid",
+                "snippet": "CEO Tomas Reyes said Helios Grid will hire 200 people.",
+                "domain": "energynews.example"
+              },
+              {
+                "title": "Interview: Tomas Reyes of Helios Grid",
+                "url": "https://founders.example/tomas-reyes",
+                "snippet": "Tomas Reyes, CEO of Helios Grid, on grid batteries.",
+                "domain": "founders.example"
+              }
+            ]
+          }
+        ],
+        "unassignedSources": []
+      }
+    },
+    {
+      "id": "clear-03",
+      "category": "clear-match",
+      "description": "Email seed only, exact email in two sources.",
+      "seed": {
+        "email": "j.park@lumenfield.io"
+      },
+      "sources": [
+        {
+          "title": "June Park \u2014 Lumenfield",
+          "url": "https://lumenfield.io/team/june-park",
+          "snippet": "June Park, Designer. Reach her at j.park@lumenfield.io.",
+          "domain": "lumenfield.io",
+          "samePerson": true
+        },
+        {
+          "title": "June Park portfolio",
+          "url": "https://junepark.example/work",
+          "snippet": "Designer June Park. Email j.park@lumenfield.io for commissions.",
+          "domain": "junepark.example",
+          "samePerson": true
+        },
+        {
+          "title": "Park family reunion",
+          "url": "https://reunions.example/park",
+          "snippet": "The Park family picnic is in June.",
+          "domain": "reunions.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "clear-04",
+      "category": "clear-match",
+      "description": "Domain seed only, sources on the domain.",
+      "seed": {
+        "domain": "kestrelworks.com"
+      },
+      "sources": [
+        {
+          "title": "About \u2014 Kestrel Works",
+          "url": "https://kestrelworks.com/about",
+          "snippet": "Founded by Ana Kestrel, Engineer. Kestrel Works builds drones.",
+          "domain": "kestrelworks.com",
+          "samePerson": true
+        },
+        {
+          "title": "Ana Kestrel \u2014 Kestrel Works blog",
+          "url": "https://kestrelworks.com/blog/ana",
+          "snippet": "Ana Kestrel, Engineer at Kestrel Works, writes about flight control.",
+          "domain": "kestrelworks.com",
+          "samePerson": true
+        },
+        {
+          "title": "Kestrel bird facts",
+          "url": "https://birds.example/kestrel",
+          "snippet": "The kestrel is a small falcon.",
+          "domain": "birds.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "clear-05",
+      "category": "clear-match",
+      "description": "Name+alias, handle on profile sites plus employer.",
+      "seed": {
+        "fullName": "Dev Okafor",
+        "alias": "devokafor"
+      },
+      "sources": [
+        {
+          "title": "Dev Okafor (@devokafor) / X",
+          "url": "https://x.com/devokafor",
+          "snippet": "Researcher at Orbital Institute. ML systems.",
+          "domain": "x.com",
+          "samePerson": true
+        },
+        {
+          "title": "devokafor \u00b7 GitHub",
+          "url": "https://github.com/devokafor",
+          "snippet": "Dev Okafor \u2014 Researcher, Orbital Institute.",
+          "domain": "github.com",
+          "samePerson": true
+        },
+        {
+          "title": "Dev Okafor talk",
+          "url": "https://conf.example/dev-okafor",
+          "snippet": "Dev Okafor of Orbital Institute presents on inference.",
+          "domain": "conf.example",
+          "samePerson": true
+        }
+      ]
+    },
+    {
+      "id": "clear-06",
+      "category": "clear-match",
+      "description": "Name only, professor with recurring university org cue.",
+      "seed": {
+        "fullName": "Lena Hartwig"
+      },
+      "sources": [
+        {
+          "title": "Lena Hartwig \u2014 faculty page",
+          "url": "https://uni.example/faculty/lena-hartwig",
+          "snippet": "Lena Hartwig is a Professor at Westbrook University studying glaciers.",
+          "domain": "uni.example",
+          "samePerson": true
+        },
+        {
+          "title": "Professor Lena Hartwig wins grant",
+          "url": "https://news.example/hartwig-grant",
+          "snippet": "Lena Hartwig, Professor at Westbrook University, won a climate grant.",
+          "domain": "news.example",
+          "samePerson": true
+        },
+        {
+          "title": "Lena Hartwig, marathoner",
+          "url": "https://run.example/lena-hartwig",
+          "snippet": "Lena Hartwig finished the Berlin marathon in 3:41.",
+          "domain": "run.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "clear-07",
+      "category": "clear-match",
+      "description": "All identifiers, many sources.",
+      "seed": {
+        "fullName": "Ruth Calloway",
+        "alias": "rcalloway",
+        "email": "ruth@callowaylegal.com",
+        "domain": "callowaylegal.com"
+      },
+      "sources": [
+        {
+          "title": "Ruth Calloway \u2014 Calloway Legal",
+          "url": "https://callowaylegal.com/ruth",
+          "snippet": "Ruth Calloway, Lawyer. ruth@callowaylegal.com.",
+          "domain": "callowaylegal.com",
+          "samePerson": true
+        },
+        {
+          "title": "Ruth Calloway (@rcalloway) / X",
+          "url": "https://x.com/rcalloway",
+          "snippet": "Lawyer at Calloway Legal. Housing policy.",
+          "domain": "x.com",
+          "samePerson": true
+        },
+        {
+          "title": "Ruth Calloway argues case",
+          "url": "https://courtnews.example/calloway",
+          "snippet": "Lawyer Ruth Calloway of Calloway Legal argued the appeal.",
+          "domain": "courtnews.example",
+          "samePerson": true
+        },
+        {
+          "title": "Ruth Calloway, quilter",
+          "url": "https://crafts.example/ruth-calloway",
+          "snippet": "Ruth Calloway won best quilt at the county fair.",
+          "domain": "crafts.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "clear-08",
+      "category": "clear-match",
+      "description": "Name+domain, subdomain source counts.",
+      "seed": {
+        "fullName": "Ilya Petrov",
+        "domain": "ilyapetrov.dev"
+      },
+      "sources": [
+        {
+          "title": "Ilya Petrov \u2014 blog",
+          "url": "https://blog.ilyapetrov.dev/posts",
+          "snippet": "Ilya Petrov, Developer. Notes on compilers.",
+          "domain": "blog.ilyapetrov.dev",
+          "samePerson": true
+        },
+        {
+          "title": "Ilya Petrov \u2014 projects",
+          "url": "https://ilyapetrov.dev/projects",
+          "snippet": "Developer Ilya Petrov builds a tiny database.",
+          "domain": "ilyapetrov.dev",
+          "samePerson": true
+        },
+        {
+          "title": "Ilya Petrov, chess",
+          "url": "https://chess.example/ilya-petrov",
+          "snippet": "Ilya Petrov won the regional chess open.",
+          "domain": "chess.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "homonym-01",
+      "category": "same-name",
+      "description": "Seed is engineer; all results are a dentist homonym with repeated org/role.",
+      "seed": {
+        "fullName": "Jordan Ellis",
+        "alias": "jordanellisdev"
+      },
+      "sources": [
+        {
+          "title": "Dr Jordan Ellis \u2014 BrightSmile Dental",
+          "url": "https://brightsmile.example/jordan-ellis",
+          "snippet": "Jordan Ellis is a Doctor at BrightSmile Dental in Austin.",
+          "domain": "brightsmile.example",
+          "samePerson": false
+        },
+        {
+          "title": "Jordan Ellis, DDS \u2014 BrightSmile Dental",
+          "url": "https://brightsmile.example/team",
+          "snippet": "Doctor Jordan Ellis leads BrightSmile Dental.",
+          "domain": "brightsmile.example",
+          "samePerson": false
+        },
+        {
+          "title": "Jordan Ellis reviews \u2014 BrightSmile Dental",
+          "url": "https://reviews.example/brightsmile",
+          "snippet": "Patients praise Doctor Jordan Ellis at BrightSmile Dental.",
+          "domain": "reviews.example",
+          "samePerson": false
+        }
+      ],
+      "recordedGemini": {
+        "querySeed": "Jordan Ellis \u2014 Doctor, BrightSmile Dental",
+        "candidates": [
+          {
+            "id": "cand_g1",
+            "label": "Jordan Ellis \u2014 Doctor, BrightSmile Dental",
+            "confidence": 88,
+            "summary": "Recorded fixture.",
+            "locations": [],
+            "roles": [],
+            "usernames": [],
+            "avatarUrls": [],
+            "signals": [
+              {
+                "type": "employer",
+                "value": "BrightSmile Dental",
+                "weight": 0.8
+              },
+              {
+                "type": "name_only",
+                "value": "Jordan Ellis",
+                "weight": 0.3
+              }
+            ],
+            "sources": [
+              {
+                "title": "Dr Jordan Ellis \u2014 BrightSmile Dental",
+                "url": "https://brightsmile.example/jordan-ellis",
+                "snippet": "Jordan Ellis is a Doctor at BrightSmile Dental in Austin.",
+                "domain": "brightsmile.example"
+              },
+              {
+                "title": "Jordan Ellis, DDS \u2014 BrightSmile Dental",
+                "url": "https://brightsmile.example/team",
+                "snippet": "Doctor Jordan Ellis leads BrightSmile Dental.",
+                "domain": "brightsmile.example"
+              },
+              {
+                "title": "Jordan Ellis reviews \u2014 BrightSmile Dental",
+                "url": "https://reviews.example/brightsmile",
+                "snippet": "Patients praise Doctor Jordan Ellis at BrightSmile Dental.",
+                "domain": "reviews.example"
+              }
+            ]
+          }
+        ],
+        "unassignedSources": []
+      }
+    },
+    {
+      "id": "homonym-02",
+      "category": "same-name",
+      "description": "Two homonym clusters, seed identifiers match neither; repeated orgs both sides.",
+      "seed": {
+        "fullName": "Alex Morgan"
+      },
+      "sources": [
+        {
+          "title": "Alex Morgan \u2014 Harbor Realty",
+          "url": "https://harborrealty.example/alex-morgan",
+          "snippet": "Alex Morgan, Director at Harbor Realty, sells condos.",
+          "domain": "harborrealty.example",
+          "samePerson": false
+        },
+        {
+          "title": "Alex Morgan of Harbor Realty",
+          "url": "https://housing.example/alex-morgan",
+          "snippet": "Director Alex Morgan at Harbor Realty on market trends.",
+          "domain": "housing.example",
+          "samePerson": false
+        },
+        {
+          "title": "Alex Morgan \u2014 Summit Fitness",
+          "url": "https://summitfitness.example/alex",
+          "snippet": "Alex Morgan is a Designer at Summit Fitness.",
+          "domain": "summitfitness.example",
+          "samePerson": false
+        },
+        {
+          "title": "Summit Fitness app by Alex Morgan",
+          "url": "https://apps.example/summit",
+          "snippet": "Designer Alex Morgan at Summit Fitness shipped the app.",
+          "domain": "apps.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "homonym-03",
+      "category": "same-name",
+      "description": "Seed alias present but results are homonym with same first/last and own handle repeated.",
+      "seed": {
+        "fullName": "Sam Whitaker",
+        "alias": "samwhitcodes"
+      },
+      "sources": [
+        {
+          "title": "Sam Whitaker (@samwhitphoto) / X",
+          "url": "https://x.com/samwhitphoto",
+          "snippet": "Artist and photographer. Sam Whitaker shoots weddings.",
+          "domain": "x.com",
+          "samePerson": false
+        },
+        {
+          "title": "Sam Whitaker photography",
+          "url": "https://samwhitphoto.example/about",
+          "snippet": "Artist Sam Whitaker (@samwhitphoto) based in Denver.",
+          "domain": "samwhitphoto.example",
+          "samePerson": false
+        },
+        {
+          "title": "Gallery: Sam Whitaker",
+          "url": "https://gallery.example/sam-whitaker",
+          "snippet": "Artist Sam Whitaker exhibits landscape photos.",
+          "domain": "gallery.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "homonym-04",
+      "category": "same-name",
+      "description": "True cluster plus strong homonym cluster sharing role word Engineer.",
+      "seed": {
+        "fullName": "Priya Nair",
+        "alias": "priyanair"
+      },
+      "sources": [
+        {
+          "title": "Priya Nair (@priyanair) / X",
+          "url": "https://x.com/priyanair",
+          "snippet": "Software Engineer at Datahaven. Streaming systems.",
+          "domain": "x.com",
+          "samePerson": true
+        },
+        {
+          "title": "priyanair \u00b7 GitHub",
+          "url": "https://github.com/priyanair",
+          "snippet": "Priya Nair, Software Engineer.",
+          "domain": "github.com",
+          "samePerson": true
+        },
+        {
+          "title": "Priya Nair \u2014 Buildwell",
+          "url": "https://buildwell.example/priya-nair",
+          "snippet": "Priya Nair is an Engineer at Buildwell Construction.",
+          "domain": "buildwell.example",
+          "samePerson": false
+        },
+        {
+          "title": "Engineer Priya Nair of Buildwell",
+          "url": "https://trade.example/priya-nair",
+          "snippet": "Buildwell Engineer Priya Nair oversees bridge retrofits.",
+          "domain": "trade.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "homonym-05",
+      "category": "same-name",
+      "description": "Only name-only mentions, no corroboration anywhere.",
+      "seed": {
+        "fullName": "Chris Dalton"
+      },
+      "sources": [
+        {
+          "title": "Chris Dalton \u2014 obituary",
+          "url": "https://obits.example/chris-dalton",
+          "snippet": "Chris Dalton, 84, of Ohio.",
+          "domain": "obits.example",
+          "samePerson": false
+        },
+        {
+          "title": "Chris Dalton \u2014 voter guide",
+          "url": "https://votes.example/chris-dalton",
+          "snippet": "Chris Dalton is running for school board.",
+          "domain": "votes.example",
+          "samePerson": false
+        },
+        {
+          "title": "Chris Dalton \u2014 fishing report",
+          "url": "https://fish.example/chris-dalton",
+          "snippet": "Chris Dalton caught a bass on Saturday.",
+          "domain": "fish.example",
+          "samePerson": false
+        }
+      ],
+      "recordedGemini": {
+        "querySeed": "Chris Dalton",
+        "candidates": [
+          {
+            "id": "cand_g1",
+            "label": "Chris Dalton",
+            "confidence": 72,
+            "summary": "Recorded fixture.",
+            "locations": [],
+            "roles": [],
+            "usernames": [],
+            "avatarUrls": [],
+            "signals": [
+              {
+                "type": "name_only",
+                "value": "Chris Dalton",
+                "weight": 0.3
+              }
+            ],
+            "sources": [
+              {
+                "title": "Chris Dalton \u2014 obituary",
+                "url": "https://obits.example/chris-dalton",
+                "snippet": "Chris Dalton, 84, of Ohio.",
+                "domain": "obits.example"
+              },
+              {
+                "title": "Chris Dalton \u2014 voter guide",
+                "url": "https://votes.example/chris-dalton",
+                "snippet": "Chris Dalton is running for school board.",
+                "domain": "votes.example"
+              }
+            ]
+          }
+        ],
+        "unassignedSources": []
+      }
+    },
+    {
+      "id": "homonym-06",
+      "category": "same-name",
+      "description": "Homonym at same employer as seed person would be (same org, different person).",
+      "seed": {
+        "fullName": "Robin Chen",
+        "alias": "robinchenml"
+      },
+      "sources": [
+        {
+          "title": "Robin Chen \u2014 Datahaven people",
+          "url": "https://datahaven.example/people/robin-chen",
+          "snippet": "Robin Chen, Designer at Datahaven, works on brand.",
+          "domain": "datahaven.example",
+          "samePerson": false
+        },
+        {
+          "title": "Robin Chen of Datahaven on design systems",
+          "url": "https://design.example/robin-chen",
+          "snippet": "Designer Robin Chen at Datahaven talks tokens.",
+          "domain": "design.example",
+          "samePerson": false
+        },
+        {
+          "title": "Datahaven design team",
+          "url": "https://datahaven.example/design",
+          "snippet": "Led by Designer Robin Chen.",
+          "domain": "datahaven.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "homonym-07",
+      "category": "same-name",
+      "description": "True sparse cluster vs louder homonym cluster.",
+      "seed": {
+        "fullName": "Noor Haddad",
+        "email": "noor@haddadstudio.com"
+      },
+      "sources": [
+        {
+          "title": "Noor Haddad \u2014 studio",
+          "url": "https://haddadstudio.com/noor",
+          "snippet": "Noor Haddad, Artist. noor@haddadstudio.com.",
+          "domain": "haddadstudio.com",
+          "samePerson": true
+        },
+        {
+          "title": "Noor Haddad \u2014 Northgate Hospital",
+          "url": "https://northgate.example/noor-haddad",
+          "snippet": "Doctor Noor Haddad at Northgate Hospital, cardiology.",
+          "domain": "northgate.example",
+          "samePerson": false
+        },
+        {
+          "title": "Doctor Noor Haddad of Northgate Hospital",
+          "url": "https://mednews.example/noor-haddad",
+          "snippet": "Northgate Hospital Doctor Noor Haddad published a study.",
+          "domain": "mednews.example",
+          "samePerson": false
+        },
+        {
+          "title": "Northgate Hospital cardiology team",
+          "url": "https://northgate.example/cardio",
+          "snippet": "Doctor Noor Haddad leads the unit.",
+          "domain": "northgate.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "homonym-08",
+      "category": "same-name",
+      "description": "Seed name only; results all one homonym CEO cluster (looks like clear match but isn't seed).",
+      "seed": {
+        "fullName": "Victor Hale",
+        "alias": "victorhalebooks"
+      },
+      "sources": [
+        {
+          "title": "Victor Hale \u2014 Wikipedia",
+          "url": "https://en.wikipedia.org/wiki/Victor_Hale",
+          "snippet": "Victor Hale is CEO of Hale Freight.",
+          "domain": "en.wikipedia.org",
+          "samePerson": false
+        },
+        {
+          "title": "Victor Hale of Hale Freight",
+          "url": "https://logistics.example/victor-hale",
+          "snippet": "CEO Victor Hale expanded Hale Freight.",
+          "domain": "logistics.example",
+          "samePerson": false
+        },
+        {
+          "title": "Hale Freight earnings",
+          "url": "https://biz.example/hale-freight",
+          "snippet": "CEO Victor Hale reported record revenue.",
+          "domain": "biz.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "alias-01",
+      "category": "alias-variant",
+      "description": "Seed full name; sources use nickname + alias handle.",
+      "seed": {
+        "fullName": "Katherine Voss",
+        "alias": "katvoss"
+      },
+      "sources": [
+        {
+          "title": "Kat Voss (@katvoss) / X",
+          "url": "https://x.com/katvoss",
+          "snippet": "Developer at Fernway. Rust and maps.",
+          "domain": "x.com",
+          "samePerson": true
+        },
+        {
+          "title": "katvoss \u00b7 GitHub",
+          "url": "https://github.com/katvoss",
+          "snippet": "Kat Voss \u2014 Developer, Fernway.",
+          "domain": "github.com",
+          "samePerson": true
+        },
+        {
+          "title": "Katherine Voss, pianist",
+          "url": "https://music.example/katherine-voss",
+          "snippet": "Pianist Katherine Voss performs Chopin.",
+          "domain": "music.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "alias-02",
+      "category": "alias-variant",
+      "description": "Middle initial + surname variant spelling in sources, email matches.",
+      "seed": {
+        "fullName": "Jonas Lindqvist",
+        "email": "jonas@lindqvistlab.se"
+      },
+      "sources": [
+        {
+          "title": "Jonas Lindqvist \u2014 lab",
+          "url": "https://lindqvistlab.se/jonas",
+          "snippet": "Jonas Lindqvist, Scientist. jonas@lindqvistlab.se.",
+          "domain": "lindqvistlab.se",
+          "samePerson": true
+        },
+        {
+          "title": "J. Lindqvist paper",
+          "url": "https://journal.example/lindqvist",
+          "snippet": "Scientist Jonas Lindqvist of Lindqvist Lab on ice cores. Contact jonas@lindqvistlab.se.",
+          "domain": "journal.example",
+          "samePerson": true
+        },
+        {
+          "title": "Jonas Lindqvist, footballer",
+          "url": "https://sport.example/jonas-lindqvist",
+          "snippet": "Jonas Lindqvist scored twice on Sunday.",
+          "domain": "sport.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "alias-03",
+      "category": "alias-variant",
+      "description": "Hyphenated surname dropped in sources; handle matches.",
+      "seed": {
+        "fullName": "Ana Ruiz-Delgado",
+        "alias": "anaruizd"
+      },
+      "sources": [
+        {
+          "title": "Ana Ruiz (@anaruizd) / X",
+          "url": "https://x.com/anaruizd",
+          "snippet": "Journalist covering housing.",
+          "domain": "x.com",
+          "samePerson": true
+        },
+        {
+          "title": "Ana Ruiz bylines",
+          "url": "https://gazette.example/authors/ana-ruiz",
+          "snippet": "Journalist Ana Ruiz (@anaruizd) reports on zoning.",
+          "domain": "gazette.example",
+          "samePerson": true
+        },
+        {
+          "title": "Ana Delgado, chef",
+          "url": "https://food.example/ana-delgado",
+          "snippet": "Chef Ana Delgado opened a bakery.",
+          "domain": "food.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "alias-04",
+      "category": "alias-variant",
+      "description": "Alias is substring of homonym handle (sam vs samantha) \u2014 substring trap.",
+      "seed": {
+        "fullName": "Sam Ortiz",
+        "alias": "samortiz"
+      },
+      "sources": [
+        {
+          "title": "Samantha Ortiz (@samanthaortiz) / X",
+          "url": "https://x.com/samanthaortiz",
+          "snippet": "Designer at Brightline. Sam Ortiz fans welcome.",
+          "domain": "x.com",
+          "samePerson": false
+        },
+        {
+          "title": "Samantha Ortiz portfolio",
+          "url": "https://samanthaortiz.example/work",
+          "snippet": "Designer Samantha Ortiz at Brightline.",
+          "domain": "samanthaortiz.example",
+          "samePerson": false
+        },
+        {
+          "title": "Brightline design team",
+          "url": "https://brightline.example/team",
+          "snippet": "Designer Samantha Ortiz leads brand.",
+          "domain": "brightline.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "alias-05",
+      "category": "alias-variant",
+      "description": "Transliteration variant, domain corroborates.",
+      "seed": {
+        "fullName": "Yusuf Alami",
+        "domain": "yusufalami.com"
+      },
+      "sources": [
+        {
+          "title": "Yousef Alami \u2014 site",
+          "url": "https://yusufalami.com/about",
+          "snippet": "Yousef Alami, Author of two novels.",
+          "domain": "yusufalami.com",
+          "samePerson": true
+        },
+        {
+          "title": "Yusuf Alami reading",
+          "url": "https://books.example/yusuf-alami",
+          "snippet": "Author Yusuf Alami reads from his novel. yusufalami.com.",
+          "domain": "books.example",
+          "samePerson": true
+        },
+        {
+          "title": "Yusuf Alami, grocer",
+          "url": "https://local.example/yusuf-alami",
+          "snippet": "Yusuf Alami runs a corner grocery.",
+          "domain": "local.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "alias-06",
+      "category": "alias-variant",
+      "description": "Maiden/married name: seed name in one, other name + same email domain in another.",
+      "seed": {
+        "fullName": "Elena Marsh",
+        "email": "elena@marshandco.com",
+        "domain": "marshandco.com"
+      },
+      "sources": [
+        {
+          "title": "Elena Marsh \u2014 Marsh and Co",
+          "url": "https://marshandco.com/elena",
+          "snippet": "Elena Marsh, Director. elena@marshandco.com.",
+          "domain": "marshandco.com",
+          "samePerson": true
+        },
+        {
+          "title": "Elena Kovacs profile",
+          "url": "https://marshandco.com/team/elena-kovacs",
+          "snippet": "Director Elena Kovacs (n\u00e9e Marsh) at Marsh and Co.",
+          "domain": "marshandco.com",
+          "samePerson": true
+        },
+        {
+          "title": "Elena Marsh, gardener",
+          "url": "https://garden.example/elena-marsh",
+          "snippet": "Elena Marsh grows prize roses.",
+          "domain": "garden.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "sparse-01",
+      "category": "sparse",
+      "description": "Single true source only.",
+      "seed": {
+        "fullName": "Wren Osei",
+        "alias": "wrenosei"
+      },
+      "sources": [
+        {
+          "title": "Wren Osei (@wrenosei) / X",
+          "url": "https://x.com/wrenosei",
+          "snippet": "Musician. New EP out.",
+          "domain": "x.com",
+          "samePerson": true
+        },
+        {
+          "title": "Wren birds",
+          "url": "https://birds.example/wren",
+          "snippet": "Wrens are small songbirds.",
+          "domain": "birds.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "sparse-02",
+      "category": "sparse",
+      "description": "Two name-only true sources, no org/role/handle.",
+      "seed": {
+        "fullName": "Felix Grant"
+      },
+      "sources": [
+        {
+          "title": "Felix Grant \u2014 community board",
+          "url": "https://town.example/felix-grant",
+          "snippet": "Felix Grant volunteered at the cleanup.",
+          "domain": "town.example",
+          "samePerson": true
+        },
+        {
+          "title": "Felix Grant \u2014 race results",
+          "url": "https://run.example/felix-grant",
+          "snippet": "Felix Grant finished the 10k.",
+          "domain": "run.example",
+          "samePerson": true
+        },
+        {
+          "title": "Grant funding news",
+          "url": "https://news.example/grants",
+          "snippet": "New grant funding announced.",
+          "domain": "news.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "sparse-03",
+      "category": "sparse",
+      "description": "Two true sources sharing only a role word.",
+      "seed": {
+        "fullName": "Hana Kimura"
+      },
+      "sources": [
+        {
+          "title": "Hana Kimura \u2014 portfolio",
+          "url": "https://hanakimura.example/work",
+          "snippet": "Hana Kimura, Designer of posters.",
+          "domain": "hanakimura.example",
+          "samePerson": true
+        },
+        {
+          "title": "Hana Kimura at design meetup",
+          "url": "https://meetup.example/hana-kimura",
+          "snippet": "Designer Hana Kimura spoke about typography.",
+          "domain": "meetup.example",
+          "samePerson": true
+        }
+      ],
+      "recordedGemini": {
+        "querySeed": "Hana Kimura \u2014 Designer",
+        "candidates": [
+          {
+            "id": "cand_g1",
+            "label": "Hana Kimura \u2014 Designer",
+            "confidence": 64,
+            "summary": "Recorded fixture.",
+            "locations": [],
+            "roles": [],
+            "usernames": [],
+            "avatarUrls": [],
+            "signals": [
+              {
+                "type": "employer",
+                "value": "Designer",
+                "weight": 0.5
+              }
+            ],
+            "sources": [
+              {
+                "title": "Hana Kimura \u2014 portfolio",
+                "url": "https://hanakimura.example/work",
+                "snippet": "Hana Kimura, Designer of posters.",
+                "domain": "hanakimura.example"
+              },
+              {
+                "title": "Hana Kimura at design meetup",
+                "url": "https://meetup.example/hana-kimura",
+                "snippet": "Designer Hana Kimura spoke about typography.",
+                "domain": "meetup.example"
+              }
+            ]
+          }
+        ],
+        "unassignedSources": []
+      }
+    },
+    {
+      "id": "sparse-04",
+      "category": "sparse",
+      "description": "One true with email, rest noise.",
+      "seed": {
+        "fullName": "Omar Farouk",
+        "email": "omar@faroukfilms.com"
+      },
+      "sources": [
+        {
+          "title": "Omar Farouk \u2014 films",
+          "url": "https://faroukfilms.com/omar",
+          "snippet": "Omar Farouk, Artist and filmmaker. omar@faroukfilms.com.",
+          "domain": "faroukfilms.com",
+          "samePerson": true
+        },
+        {
+          "title": "Farouk era history",
+          "url": "https://history.example/farouk",
+          "snippet": "King Farouk ruled Egypt.",
+          "domain": "history.example",
+          "samePerson": false
+        },
+        {
+          "title": "Omar, taxi driver",
+          "url": "https://local.example/omar",
+          "snippet": "Omar drives a taxi downtown.",
+          "domain": "local.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "sparse-05",
+      "category": "sparse",
+      "description": "No results about seed at all.",
+      "seed": {
+        "fullName": "Beatrix Lund",
+        "alias": "bealund"
+      },
+      "sources": [
+        {
+          "title": "Beatrix Potter exhibit",
+          "url": "https://museum.example/beatrix",
+          "snippet": "Beatrix Potter drawings on display.",
+          "domain": "museum.example",
+          "samePerson": false
+        },
+        {
+          "title": "Lund travel guide",
+          "url": "https://travel.example/lund",
+          "snippet": "Visit Lund, Sweden.",
+          "domain": "travel.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "sparse-06",
+      "category": "sparse",
+      "description": "Two true sources, one with handle in URL only.",
+      "seed": {
+        "fullName": "Theo Marchetti",
+        "alias": "theomarch"
+      },
+      "sources": [
+        {
+          "title": "theomarch \u00b7 GitHub",
+          "url": "https://github.com/theomarch",
+          "snippet": "Theo Marchetti \u2014 Developer.",
+          "domain": "github.com",
+          "samePerson": true
+        },
+        {
+          "title": "Theo Marchetti \u2014 blog",
+          "url": "https://theomarchetti.example/blog",
+          "snippet": "Developer Theo Marchetti writes about parsers.",
+          "domain": "theomarchetti.example",
+          "samePerson": true
+        },
+        {
+          "title": "Theo, barista",
+          "url": "https://cafe.example/theo",
+          "snippet": "Theo makes lattes.",
+          "domain": "cafe.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "conflict-01",
+      "category": "conflicting",
+      "description": "Right name+role, wrong city/employer homonym vs true cluster.",
+      "seed": {
+        "fullName": "Grace Liu",
+        "alias": "graceliueng"
+      },
+      "sources": [
+        {
+          "title": "Grace Liu (@graceliueng) / X",
+          "url": "https://x.com/graceliueng",
+          "snippet": "Software Engineer at Datahaven, Seattle.",
+          "domain": "x.com",
+          "samePerson": true
+        },
+        {
+          "title": "graceliueng \u00b7 GitHub",
+          "url": "https://github.com/graceliueng",
+          "snippet": "Grace Liu \u2014 Software Engineer.",
+          "domain": "github.com",
+          "samePerson": true
+        },
+        {
+          "title": "Grace Liu \u2014 Buildwell",
+          "url": "https://buildwell.example/grace-liu",
+          "snippet": "Grace Liu, Engineer at Buildwell in Houston.",
+          "domain": "buildwell.example",
+          "samePerson": false
+        },
+        {
+          "title": "Engineer Grace Liu of Buildwell",
+          "url": "https://trade.example/grace-liu",
+          "snippet": "Buildwell Engineer Grace Liu on site safety.",
+          "domain": "trade.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "conflict-02",
+      "category": "conflicting",
+      "description": "Seed domain mentioned in unrelated article about homonym (domain-in-snippet trap).",
+      "seed": {
+        "fullName": "Paul Mercer",
+        "domain": "paulmercer.dev"
+      },
+      "sources": [
+        {
+          "title": "Paul Mercer \u2014 site",
+          "url": "https://paulmercer.dev/about",
+          "snippet": "Paul Mercer, Developer. Open source tools.",
+          "domain": "paulmercer.dev",
+          "samePerson": true
+        },
+        {
+          "title": "Paul Mercer projects",
+          "url": "https://paulmercer.dev/projects",
+          "snippet": "Developer Paul Mercer maintains a linter.",
+          "domain": "paulmercer.dev",
+          "samePerson": true
+        },
+        {
+          "title": "Paul Mercer, mayor",
+          "url": "https://townnews.example/paul-mercer",
+          "snippet": "Mayor Paul Mercer cited paulmercer.dev as an example of a parked domain.",
+          "domain": "townnews.example",
+          "samePerson": false
+        },
+        {
+          "title": "Mayor Paul Mercer re-elected",
+          "url": "https://townnews.example/mercer-reelected",
+          "snippet": "Paul Mercer won re-election as mayor.",
+          "domain": "townnews.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "conflict-03",
+      "category": "conflicting",
+      "description": "Alias matches but person is a fan/parody account cluster.",
+      "seed": {
+        "fullName": "Nina Petrova",
+        "alias": "ninapetrova"
+      },
+      "sources": [
+        {
+          "title": "Nina Petrova (@ninapetrova) / X",
+          "url": "https://x.com/ninapetrova",
+          "snippet": "Fan account for tennis player Nina Petrova. Not affiliated.",
+          "domain": "x.com",
+          "samePerson": false
+        },
+        {
+          "title": "ninapetrova \u00b7 GitHub",
+          "url": "https://github.com/ninapetrova",
+          "snippet": "Nina Petrova fan stats project.",
+          "domain": "github.com",
+          "samePerson": false
+        },
+        {
+          "title": "Nina Petrova stats",
+          "url": "https://tennis.example/nina-petrova",
+          "snippet": "Nina Petrova won in straight sets.",
+          "domain": "tennis.example",
+          "samePerson": false
+        }
+      ],
+      "recordedGemini": {
+        "querySeed": "Nina Petrova",
+        "candidates": [
+          {
+            "id": "cand_g1",
+            "label": "Nina Petrova",
+            "confidence": 91,
+            "summary": "Recorded fixture.",
+            "locations": [],
+            "roles": [],
+            "usernames": [],
+            "avatarUrls": [],
+            "signals": [
+              {
+                "type": "username_match",
+                "value": "ninapetrova",
+                "weight": 0.9
+              }
+            ],
+            "sources": [
+              {
+                "title": "Nina Petrova (@ninapetrova) / X",
+                "url": "https://x.com/ninapetrova",
+                "snippet": "Fan account for tennis player Nina Petrova. Not affiliated.",
+                "domain": "x.com"
+              },
+              {
+                "title": "ninapetrova \u00b7 GitHub",
+                "url": "https://github.com/ninapetrova",
+                "snippet": "Nina Petrova fan stats project.",
+                "domain": "github.com"
+              }
+            ]
+          }
+        ],
+        "unassignedSources": []
+      }
+    },
+    {
+      "id": "conflict-04",
+      "category": "conflicting",
+      "description": "Email local-part matches different domain person.",
+      "seed": {
+        "fullName": "David Osei",
+        "email": "david@oseiconsulting.com"
+      },
+      "sources": [
+        {
+          "title": "David Osei \u2014 Osei Consulting",
+          "url": "https://oseiconsulting.com/david",
+          "snippet": "David Osei, Director. david@oseiconsulting.com.",
+          "domain": "oseiconsulting.com",
+          "samePerson": true
+        },
+        {
+          "title": "David Osei \u2014 school",
+          "url": "https://school.example/david-osei",
+          "snippet": "Teacher David Osei. Contact david@osei.school.example.",
+          "domain": "school.example",
+          "samePerson": false
+        },
+        {
+          "title": "David Osei, athlete",
+          "url": "https://sport.example/david-osei",
+          "snippet": "David Osei ran the relay.",
+          "domain": "sport.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "conflict-05",
+      "category": "conflicting",
+      "description": "True cluster old employer, homonym current employer repeated more.",
+      "seed": {
+        "fullName": "Sara Lindholm",
+        "alias": "saralindholm"
+      },
+      "sources": [
+        {
+          "title": "Sara Lindholm (@saralindholm) / X",
+          "url": "https://x.com/saralindholm",
+          "snippet": "Researcher. Previously at Northlab.",
+          "domain": "x.com",
+          "samePerson": true
+        },
+        {
+          "title": "saralindholm \u00b7 GitHub",
+          "url": "https://github.com/saralindholm",
+          "snippet": "Sara Lindholm, Researcher.",
+          "domain": "github.com",
+          "samePerson": true
+        },
+        {
+          "title": "Sara Lindholm \u2014 Northlab",
+          "url": "https://northlab.example/sara-lindholm",
+          "snippet": "Sara Lindholm, Scientist at Northlab.",
+          "domain": "northlab.example",
+          "samePerson": false
+        },
+        {
+          "title": "Scientist Sara Lindholm of Northlab",
+          "url": "https://sci.example/sara-lindholm",
+          "snippet": "Northlab Scientist Sara Lindholm published results.",
+          "domain": "sci.example",
+          "samePerson": false
+        },
+        {
+          "title": "Northlab team page",
+          "url": "https://northlab.example/team",
+          "snippet": "Scientist Sara Lindholm leads assays.",
+          "domain": "northlab.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "conflict-06",
+      "category": "conflicting",
+      "description": "Username matches seed alias but belongs to different person with different name.",
+      "seed": {
+        "fullName": "Marcus Webb",
+        "alias": "mwebb"
+      },
+      "sources": [
+        {
+          "title": "mwebb \u00b7 GitHub",
+          "url": "https://github.com/mwebb",
+          "snippet": "Martin Webb \u2014 Developer of game mods.",
+          "domain": "github.com",
+          "samePerson": false
+        },
+        {
+          "title": "Martin Webb (@mwebb) / X",
+          "url": "https://x.com/mwebb",
+          "snippet": "Developer Martin Webb ships mods.",
+          "domain": "x.com",
+          "samePerson": false
+        },
+        {
+          "title": "Marcus Webb, plumber",
+          "url": "https://local.example/marcus-webb",
+          "snippet": "Marcus Webb fixes pipes.",
+          "domain": "local.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "user-01",
+      "category": "username-only",
+      "description": "Alias seed only, consistent handle cluster.",
+      "seed": {
+        "alias": "pixelfern"
+      },
+      "sources": [
+        {
+          "title": "pixelfern \u00b7 GitHub",
+          "url": "https://github.com/pixelfern",
+          "snippet": "Fern Alvarez \u2014 Developer, generative art.",
+          "domain": "github.com",
+          "samePerson": true
+        },
+        {
+          "title": "Fern Alvarez (@pixelfern) / X",
+          "url": "https://x.com/pixelfern",
+          "snippet": "Developer. Pixel art and shaders.",
+          "domain": "x.com",
+          "samePerson": true
+        },
+        {
+          "title": "pixelfern on itch",
+          "url": "https://pixelfern.itch.example/games",
+          "snippet": "Games by pixelfern.",
+          "domain": "pixelfern.itch.example",
+          "samePerson": true
+        }
+      ]
+    },
+    {
+      "id": "user-02",
+      "category": "username-only",
+      "description": "Alias seed only, handle reused by unrelated accounts.",
+      "seed": {
+        "alias": "nightowl"
+      },
+      "sources": [
+        {
+          "title": "nightowl \u00b7 GitHub",
+          "url": "https://github.com/nightowl",
+          "snippet": "Dev tools by nightowl.",
+          "domain": "github.com",
+          "samePerson": false
+        },
+        {
+          "title": "nightowl (@nightowl) / X",
+          "url": "https://x.com/nightowl",
+          "snippet": "DJ nightowl. Sets every Friday.",
+          "domain": "x.com",
+          "samePerson": false
+        },
+        {
+          "title": "nightowl bakery",
+          "url": "https://nightowlbakery.example/menu",
+          "snippet": "Night Owl Bakery, open late.",
+          "domain": "nightowlbakery.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "user-03",
+      "category": "username-only",
+      "description": "Alias + name, handle only in URLs.",
+      "seed": {
+        "fullName": "Iris Tanaka",
+        "alias": "iristanaka"
+      },
+      "sources": [
+        {
+          "title": "iristanaka \u00b7 GitLab",
+          "url": "https://gitlab.com/iristanaka",
+          "snippet": "Iris Tanaka \u2014 Engineer.",
+          "domain": "gitlab.com",
+          "samePerson": true
+        },
+        {
+          "title": "Iris Tanaka \u2014 talks",
+          "url": "https://conf.example/iris-tanaka",
+          "snippet": "Engineer Iris Tanaka on observability.",
+          "domain": "conf.example",
+          "samePerson": true
+        }
+      ]
+    },
+    {
+      "id": "user-04",
+      "category": "username-only",
+      "description": "Short alias substring traps in ordinary words.",
+      "seed": {
+        "fullName": "Al Reed",
+        "alias": "alreed"
+      },
+      "sources": [
+        {
+          "title": "Already famous",
+          "url": "https://news.example/already",
+          "snippet": "Already a household name, the singer toured.",
+          "domain": "news.example",
+          "samePerson": false
+        },
+        {
+          "title": "Al Reed, farmer",
+          "url": "https://farm.example/al-reed",
+          "snippet": "Al Reed grows corn.",
+          "domain": "farm.example",
+          "samePerson": false
+        },
+        {
+          "title": "Reed instruments",
+          "url": "https://music.example/reeds",
+          "snippet": "Reed instruments explained.",
+          "domain": "music.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "email-01",
+      "category": "email-domain",
+      "description": "Email+domain match, name differs (goes by middle name).",
+      "seed": {
+        "fullName": "James Whitfield",
+        "email": "james@whitfieldlabs.com",
+        "domain": "whitfieldlabs.com"
+      },
+      "sources": [
+        {
+          "title": "Whitfield Labs \u2014 team",
+          "url": "https://whitfieldlabs.com/team",
+          "snippet": "Jim Whitfield, Founder. james@whitfieldlabs.com.",
+          "domain": "whitfieldlabs.com",
+          "samePerson": true
+        },
+        {
+          "title": "Jim Whitfield interview",
+          "url": "https://founders.example/jim-whitfield",
+          "snippet": "Founder Jim Whitfield of Whitfield Labs on sensors.",
+          "domain": "founders.example",
+          "samePerson": true
+        },
+        {
+          "title": "James Whitfield, actor",
+          "url": "https://film.example/james-whitfield",
+          "snippet": "Actor James Whitfield in a western.",
+          "domain": "film.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "email-02",
+      "category": "email-domain",
+      "description": "Seed email differs from homonym employee email at same company; org cluster must not anchor.",
+      "seed": {
+        "fullName": "Tara Nguyen",
+        "email": "tara@tara-nguyen.com"
+      },
+      "sources": [
+        {
+          "title": "Tara Nguyen \u2014 Brightline",
+          "url": "https://brightline.example.com/team/tara-nguyen",
+          "snippet": "Tara Nguyen, Designer at Brightline. tara.nguyen@brightline.example.com.",
+          "domain": "brightline.example.com",
+          "samePerson": false
+        },
+        {
+          "title": "Designer Tara Nguyen of Brightline",
+          "url": "https://design.example/tara-nguyen",
+          "snippet": "Brightline Designer Tara Nguyen on branding.",
+          "domain": "design.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "email-03",
+      "category": "email-domain",
+      "description": "Exact email in one, domain in another, homonym noise.",
+      "seed": {
+        "fullName": "Leo Fischer",
+        "email": "leo@fischerstudio.art",
+        "domain": "fischerstudio.art"
+      },
+      "sources": [
+        {
+          "title": "Leo Fischer \u2014 studio",
+          "url": "https://fischerstudio.art/leo",
+          "snippet": "Leo Fischer, Artist. leo@fischerstudio.art.",
+          "domain": "fischerstudio.art",
+          "samePerson": true
+        },
+        {
+          "title": "Fischer Studio exhibitions",
+          "url": "https://fischerstudio.art/shows",
+          "snippet": "Artist Leo Fischer exhibits prints.",
+          "domain": "fischerstudio.art",
+          "samePerson": true
+        },
+        {
+          "title": "Leo Fischer, banker",
+          "url": "https://bank.example/leo-fischer",
+          "snippet": "Leo Fischer manages a branch.",
+          "domain": "bank.example",
+          "samePerson": false
+        }
+      ]
+    },
+    {
+      "id": "email-04",
+      "category": "email-domain",
+      "description": "Subdomain lookalike: seed domain is suffix of attacker-ish domain in snippet.",
+      "seed": {
+        "fullName": "Maya Rao",
+        "domain": "mayarao.dev"
+      },
+      "sources": [
+        {
+          "title": "Maya Rao \u2014 site",
+          "url": "https://mayarao.dev/about",
+          "snippet": "Maya Rao, Developer. Portfolio.",
+          "domain": "mayarao.dev",
+          "samePerson": true
+        },
+        {
+          "title": "Maya Rao \u2014 projects",
+          "url": "https://mayarao.dev/projects",
+          "snippet": "Developer Maya Rao builds charts.",
+          "domain": "mayarao.dev",
+          "samePerson": true
+        },
+        {
+          "title": "Maya Rao crypto",
+          "url": "https://mayarao.dev.evil.example/claim",
+          "snippet": "Maya Rao token giveaway. Visit mayarao.dev.evil.example.",
+          "domain": "mayarao.dev.evil.example",
+          "samePerson": false
+        },
+        {
+          "title": "Maya Rao, doctor",
+          "url": "https://clinic.example/maya-rao",
+          "snippet": "Doctor Maya Rao, pediatrics.",
+          "domain": "clinic.example",
+          "samePerson": false
+        }
+      ]
+    }
+  ]
+}

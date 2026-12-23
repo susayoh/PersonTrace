@@ -31,3 +31,18 @@ Copy `.env.example` to `.env` and populate any keys you wish to enable:
 - `SEARXNG_URL` — your SearXNG instance URL (no default; person-search queries go to this instance, so use one you trust — ideally your own). Set `SEARXNG_ALLOW_PRIVATE=true` only if users may point the app at private/local instances.
 - `SERPAPI_KEY` / `SERPER_API_KEY` — optional Google Lens / web search providers
 - `ADMIN_PASSCODE` / `DEV_PASSCODE` — optional server-side passcodes for the protected admin dossier route
+
+## Confidence calibration eval
+
+Candidate confidence is tuned against a labeled, fully synthetic eval set
+(no network, no API keys):
+
+```bash
+bun run eval:confidence            # report: threshold metrics + calibration
+bun run eval:confidence -- --check # regression gates (also run in CI)
+```
+
+See `eval/confidence/README.md` for what it measures, how to add cases, and
+its limitations. Confidence is an estimate, not a verified probability —
+the UI shows it as a Low/Moderate/High band with the estimate, and the
+underlying signals are always listed on the candidate.

@@ -15,7 +15,8 @@
     "clean": "rm -rf dist dist-server server.js",
     "lint": "tsc --noEmit",
     "test": "tsx --test src/utils/*.test.ts server/search/*.test.ts server/services/*.test.ts",
-    "build:fast": "npm run build && npm run build:server && electron-builder --win --dir"
+    "build:fast": "npm run build && npm run build:server && electron-builder --win --dir",
+    "eval:confidence": "tsx eval/confidence/runEval.ts"
   },
   "build": {
     "appId": "com.persontrace.app",
