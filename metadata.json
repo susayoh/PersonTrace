@@ -1,0 +1,6 @@
+{
+  "name": "Person Trace — OSINT & Public-Footprint Research",
+  "description": "Open-source intelligence and public-footprint research workstation powered by SearXNG, SerpApi/Google Lens, perceptual dHash caching, and Gemini Google Search grounding.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

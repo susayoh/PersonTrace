@@ -1,0 +1,214 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Source Serif 4', Georgia, serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'IBM Plex Mono', monospace;
+  }
+
+  html,
+  body,
+  #root {
+    font-family: var(--font-sans);
+    background-color: #1A1917;
+    color: #ECEAE4;
+    min-height: 100vh;
+    min-height: 100dvh;
+    letter-spacing: -0.005em;
+    max-width: 100vw;
+    overflow-x: clip;
+    overscroll-behavior-x: none;
+  }
+
+  .safe-area-px {
+    padding-left: max(0.75rem, env(safe-area-inset-left));
+    padding-right: max(0.75rem, env(safe-area-inset-right));
+  }
+
+  .safe-area-pb {
+    padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  }
+
+  .font-serif-editorial {
+    font-family: var(--font-display);
+    letter-spacing: -0.015em;
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #141311;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #33312C;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #47443D;
+}
+
+@keyframes ai-anomaly-badge-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.92;
+    box-shadow:
+      0 0 10px rgba(244, 63, 94, 0.45),
+      0 0 0 0px rgba(244, 63, 94, 0.35);
+  }
+  50% {
+    transform: scale(1.024);
+    opacity: 1;
+    box-shadow:
+      0 0 22px rgba(244, 63, 94, 0.92),
+      0 0 0 4px rgba(244, 63, 94, 0);
+  }
+}
+
+.animate-ai-anomaly-badge-pulse {
+  animation: ai-anomaly-badge-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  will-change: transform, opacity, box-shadow;
+}
+
+.logo-svg-root {
+  transform-origin: 50% 50%;
+  will-change: transform;
+}
+
+.logo-transform-center {
+  transform-origin: 50px 50px;
+  will-change: transform, opacity;
+}
+
+@keyframes progress-shimmer {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(240%);
+  }
+}
+
+.animate-progress-shimmer {
+  animation: progress-shimmer 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes search-progress-glow-pulse {
+  0%,
+  100% {
+    filter: brightness(1);
+    box-shadow:
+      0 0 10px rgba(217, 119, 87, 0.32),
+      0 0 2px rgba(229, 169, 60, 0.22);
+  }
+  50% {
+    filter: brightness(1.14);
+    box-shadow:
+      0 0 18px rgba(217, 119, 87, 0.62),
+      0 0 6px rgba(229, 169, 60, 0.45);
+  }
+}
+
+@keyframes search-step-active-pulse {
+  0%,
+  100% {
+    opacity: 0.88;
+    filter: brightness(0.98);
+    box-shadow: 0 0 8px rgba(217, 119, 87, 0.28);
+  }
+  50% {
+    opacity: 1;
+    filter: brightness(1.18);
+    box-shadow: 0 0 14px rgba(217, 119, 87, 0.65);
+  }
+}
+
+@keyframes search-step-badge-breathe {
+  0%,
+  100% {
+    border-color: rgba(217, 119, 87, 0.35);
+    box-shadow: 0 0 0 0 rgba(217, 119, 87, 0);
+  }
+  50% {
+    border-color: rgba(217, 119, 87, 0.78);
+    box-shadow: 0 0 10px 0 rgba(217, 119, 87, 0.22);
+  }
+}
+
+.search-progress-bar-fill {
+  position: relative;
+  overflow: hidden;
+  transition:
+    width 680ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 450ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 450ms ease;
+  animation: search-progress-glow-pulse 2.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  will-change: width, filter, box-shadow;
+}
+
+.search-progress-bar-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.32) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  animation: progress-shimmer 1.85s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  pointer-events: none;
+}
+
+.search-step-bar-fill {
+  position: relative;
+  overflow: hidden;
+  transition:
+    width 640ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 420ms ease,
+    opacity 350ms ease;
+  will-change: width, opacity, filter, box-shadow;
+}
+
+.search-step-bar-fill-active {
+  animation: search-step-active-pulse 1.6s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.search-step-bar-fill-active::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 55%;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.36) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  animation: progress-shimmer 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  pointer-events: none;
+}
+
+.search-step-bar-fill-done {
+  box-shadow: 0 0 8px rgba(107, 158, 120, 0.28);
+}
+
+.search-step-badge-pulse {
+  animation: search-step-badge-breathe 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+

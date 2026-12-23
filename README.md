@@ -1,11 +1,33 @@
-<div align="center">
+# Person Trace
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+**Person Trace** is an open-source intelligence (OSINT) and public-footprint research workstation built with React 19, TypeScript, Vite, Tailwind CSS v4, and Express 4.
 
-  <h1>Built with AI Studio</h2>
+## Disclaimer
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+Person Trace is intended for **open-source research and educational use only**. It is **not** a consumer reporting agency or an FCRA-compliant tool, and must **not** be used for employment, tenant screening, credit, insurance, or eligibility decisions.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Core Architecture
 
-</div>
+- **Seed Research Form**: Full Name, Alias/Username, Email, Domain, and optional Profile Photo upload with client-side 64-bit `dHash` calculation.
+- **Search & Grounding Pipeline**: Express 4 backend orchestrating SearXNG, SerpApi / Serper / Google Lens reverse-image hooks, and `gemini-2.5-flash` with Google Search grounding.
+- **Two-Tier Caching**: In-memory / IndexedDB 64-bit `dHash` Hamming-distance lookup paired with persistent disk cache JSON (`data/seed-cache.json` + `data/runtime-cache.json`).
+- **Dossier Export Engine**: Export structured subject dossiers as **PDF** (`jsPDF`) or **ZIP** (`JSZip` containing `dossier.md`, `dossier.json`, `dossier.pdf`, and uploaded photo when present).
+
+## Local Development
+
+```bash
+npm install
+npm run dev
+```
+
+Default local dev port is **`3001`** (`http://localhost:3001`), configurable via `PORT` in `.env`.
+
+## Environment Variables
+
+Copy `.env.example` to `.env` and populate any keys you wish to enable:
+
+- `PORT` — server port (defaults to `3001`)
+- `GEMINI_API_KEY` — enables `gemini-2.5-flash` Google Search grounding and synthesis
+- `SEARXNG_URL` — optional self-hosted SearXNG instance URL
+- `SERPAPI_KEY` / `SERPER_API_KEY` — optional Google Lens / web search providers
+- `ADMIN_PASSCODE` / `DEV_PASSCODE` — optional server-side passcodes for the protected admin dossier route

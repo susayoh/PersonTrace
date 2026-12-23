@@ -1,0 +1,361 @@
+import type { CacheHitMetadata } from './cache';
+
+export type SearchMode = 'standard' | 'deepsearch';
+
+export type HybridSearchMode = 'auto' | 'fast' | 'deep';
+
+export type DetectedContentCategory = 'live-action' | 'anime' | 'gaming' | 'news';
+
+export type PipelineStageId =
+  | 'local_cache'
+  | 'tier1_fast'
+  | 'thumbnail_verify'
+  | 'tier2_deep';
+
+export type PipelineStageStatus = 'pending' | 'active' | 'completed' | 'skipped';
+
+export interface PipelineStageTelemetryItem {
+  id: PipelineStageId;
+  label: string;
+  shortLabel?: string;
+  status: PipelineStageStatus;
+  detailText: string;
+  detail?: string;
+  elapsedMs?: number;
+  durationMs?: number;
+  apiCallsUsed?: number;
+}
+
+export interface StreamingPipelineTelemetry {
+  mode: HybridSearchMode;
+  isStreaming: boolean;
+  activeStage: PipelineStageId;
+  stages: PipelineStageTelemetryItem[];
+  elapsedMs: number;
+  apiCallsConsumed: number;
+  earlyExitTriggered: boolean;
+  earlyExitReason?: string;
+  tier1ConfidenceScore: number;
+  verifiedThumbnailsCount: number;
+  clusteredFramesSent: number;
+  blackBarsStrippedCount: number;
+  mirroredFallbacksPrepared: number;
+  activePivotClue?: string | null;
+}
+
+export interface ConditionedImagePayload {
+  id: string;
+  timestamp: number;
+  formattedTime: string;
+  dataUrl: string;
+  dHash64: string;
+  sharpnessScore: number;
+  clusterIndex: number;
+  clusterSize: number;
+  blackBarsStripped: boolean;
+  cropBounds?: { top: number; bottom: number; left: number; right: number };
+  mirroredDataUrl?: string;
+  mirroredDHash64?: string;
+}
+
+export type ConditionedFramePayload = ConditionedImagePayload;
+
+export interface LocalFingerprintCacheEntry {
+  id: string;
+  videoFilename: string;
+  likelyTitle?: string;
+  cachedAt: string;
+  frameDHashes: string[];
+  primaryDHash: string;
+  geminiReport: GeminiDetectiveReport;
+  lensMatches: AggregatedLensMatch[];
+  hybridMode: HybridSearchMode;
+}
+
+export interface LocalFingerprintMatchResult {
+  hit: boolean;
+  entry: LocalFingerprintCacheEntry | null;
+  minHammingDistance: number;
+  bestHammingDistance?: number;
+  averageHammingDistance: number;
+  similarityPercent: number;
+  matchedFramesCount: number;
+}
+
+export interface ClueChipItem {
+  id: string;
+  text: string;
+  label?: string;
+  category: 'ocr' | 'quote' | 'handle' | 'entity';
+  prefix: string;
+  query: string;
+}
+
+export type MatchClassification =
+  | 'Complete Match'
+  | 'Partial Match'
+  | 'Edited / Remixed Version';
+
+export interface GroundedSourceLink {
+  title: string;
+  uri: string;
+  domain: string;
+  publishedDate?: string;
+  verifiedVisualMatchPercent?: number;
+  isEarliestKnownSource?: boolean;
+}
+
+export interface DeepSearchMatchVariant {
+  title: string;
+  matchType: MatchClassification;
+  sourceOrPlatform: string;
+  notes: string;
+  url?: string;
+}
+
+export interface DeepSearchMetrics {
+  totalFramesScanned: number;
+  timelineCoverage?: string;
+  sceneTransitionsDetected?: number;
+  priorityQueueTier?: string;
+  authenticityScore: number;
+  processingTimeMs?: number;
+  completeMatchesFound: number;
+  partialMatchesFound: number;
+  editedVersionsFound: number;
+}
+
+export type WebMentionCategory =
+  | 'Official Release'
+  | 'News & Press'
+  | 'Social & Community'
+  | 'Database & Wiki';
+
+export interface WebMentionItem {
+  title: string;
+  sourceName: string;
+  category: WebMentionCategory;
+  publishedOrSeenDate: string;
+  snippet: string;
+  url: string;
+}
+
+export interface CrossPlatformFootprintItem {
+  platform: string;
+  status: string;
+  matchCountEstimate: string;
+  searchUrl: string;
+}
+
+export interface WebIntelligenceProfile {
+  firstSeenOrReleaseDate: string;
+  mediaFormatAndGenre: string;
+  officialDistributorOrNetwork: string;
+  castAndKeyCredits: string[];
+  publicReceptionOrViralContext: string;
+  webMentions: WebMentionItem[];
+  crossPlatformFootprint: CrossPlatformFootprintItem[];
+}
+
+export type SubjectContentCategoryBucket =
+  | 'Action'
+  | 'Documentary'
+  | 'Social Media'
+  | 'Sci-Fi & Fantasy'
+  | 'Gaming & Esports'
+  | 'Animation & Anime'
+  | 'News & Broadcast'
+  | 'Drama & Cinema'
+  | 'Music & Performance'
+  | 'Tutorial & Tech'
+  | 'Identity & Profile';
+
+export interface SubjectContentAutoTagProfile {
+  primaryCategory: SubjectContentCategoryBucket;
+  secondaryTags: string[];
+  allBucketsMatched: SubjectContentCategoryBucket[];
+  confidence: 'High' | 'Medium' | 'Inferred';
+  rationale: string;
+}
+
+export interface GeminiDetectiveReport {
+  likelyTitle: string;
+  likelyCreatorOrSource: string;
+  confidenceLevel: 'High' | 'Medium' | 'Exploratory';
+  confidenceScore?: number;
+  detectedContentCategory?: DetectedContentCategory;
+  extractedHandles?: string[];
+  executiveSummary: string;
+  visibleTextAndLogos: string[];
+  spokenQuotesOrLyrics: string[];
+  visualClues: {
+    peopleOrCharacters: string[];
+    locationsOrSettings: string[];
+    mediaOrGameElements: string[];
+  };
+  searchQueriesSuggested: string[];
+  groundedLinks: GroundedSourceLink[];
+  analyzedWithVideoAudio?: boolean;
+  searchMode?: SearchMode;
+  hybridMode?: HybridSearchMode;
+  hybridSearchMode?: HybridSearchMode;
+  tierExecuted?: 'tier0_cache' | 'tier1_fast' | 'tier2_deep';
+  earlyExitTriggered?: boolean;
+  earlyExitReason?: string;
+  apiCallsConsumed?: number;
+  elapsedMs?: number;
+  pivotClueQuery?: string;
+  authenticityAssessment?: string;
+  matchVariants?: DeepSearchMatchVariant[];
+  deepSearchMetrics?: DeepSearchMetrics;
+  webIntelligence?: WebIntelligenceProfile;
+  contentAutoTags?: SubjectContentAutoTagProfile;
+  fallbackUsed?: boolean;
+  fallbackReason?: string;
+  cacheMeta?: CacheHitMetadata;
+}
+
+export type PlatformCategory = 'All' | 'YouTube' | 'Reddit' | 'TikTok / Social' | 'News & Web';
+
+export interface RawVisualMatch {
+  title: string;
+  link: string;
+  source?: string;
+  thumbnail?: string;
+  position?: number;
+  publishedDate?: string;
+  verifiedVisualMatchPercent?: number;
+  dHashHammingDistance?: number;
+  thumbnailHammingDistance?: number;
+  cacheMeta?: CacheHitMetadata;
+}
+
+export interface ImageMatchPayload {
+  frameId: string;
+  timestamp: number;
+  formattedTime: string;
+  matches: RawVisualMatch[];
+}
+
+export type FrameMatchPayload = ImageMatchPayload;
+
+export interface AggregatedLensMatch {
+  url: string;
+  normalizedUrl: string;
+  title: string;
+  domain: string;
+  platform: Exclude<PlatformCategory, 'All'>;
+  thumbnail: string;
+  hits: number;
+  totalFrames: number;
+  matchedTimestamps: string[];
+  matchedFrameIds: string[];
+  bestPosition: number;
+  matchClassification?: MatchClassification;
+  similarityScore?: number;
+  verifiedVisualMatchPercent?: number;
+  dHashHammingDistance?: number;
+  thumbnailHammingDistance?: number;
+  publishedDate?: string;
+  publishedTimestampMs?: number;
+  isEarliestKnownSource?: boolean;
+  isMostFramesMatched?: boolean;
+  discoveryTier?: 'tier0_cache' | 'tier1_fast' | 'tier2_deep' | 'trace_moe' | 'yandex';
+  cacheMeta?: CacheHitMetadata;
+  snippet?: string;
+  sourceEngine?: string;
+}
+
+export type DescriptionSubjectCategory =
+  | 'any'
+  | 'person_character'
+  | 'movie_tv_scene'
+  | 'object_product'
+  | 'anime_gaming'
+  | 'viral_clip_meme';
+
+export interface DescriptionCandidateEntity {
+  id: string;
+  name: string;
+  entityType: string;
+  creatorOrOrigin: string;
+  releaseYearOrEra: string;
+  confidencePercent: number;
+  whyItMatches: string;
+  matchingTraits: string[];
+  primaryUrl: string;
+  verificationQueries: string[];
+  thumbnailUrl?: string;
+  imageGallery?: string[];
+  imageCaption?: string;
+}
+
+export interface PersonSeedInput {
+  fullName: string;
+  alias: string;
+  email: string;
+  domain: string;
+  profilePhotoDataUrl?: string | null;
+  profilePhotoFilename?: string;
+  profilePhotoWidth?: number;
+  profilePhotoHeight?: number;
+  profilePhotoSizeBytes?: number;
+  profilePhotoDHash?: string;
+}
+
+export interface PersonTraceSearchHit {
+  id: string;
+  title: string;
+  url: string;
+  domain: string;
+  platform: string;
+  engine: string;
+  snippet: string;
+  publishedDate?: string;
+  thumbnail?: string;
+  similarityScore?: number;
+  isGrounded?: boolean;
+}
+
+export interface PersonTraceResultBundle {
+  id: string;
+  createdAt: string;
+  mode: HybridSearchMode;
+  seed: PersonSeedInput;
+  queriesExecuted: string[];
+  summary: string;
+  likelyIdentity: string;
+  confidenceLevel: 'High' | 'Medium' | 'Exploratory';
+  suggestedQueries: string[];
+  hits: PersonTraceSearchHit[];
+  visualMatches: AggregatedLensMatch[];
+  groundedLinks: GroundedSourceLink[];
+  dHashStatus: {
+    hasPhoto: boolean;
+    dHashHex: string | null;
+    localCacheHit: boolean;
+    localHammingDistance: number | null;
+    serverCacheHit: boolean;
+    serverHammingDistance: number | null;
+    serverCacheEntriesTotal: number | null;
+  };
+  enginesUsed: string[];
+  elapsedMs: number;
+}
+
+export interface PersonTraceHistoryRecord {
+  id: string;
+  label: string;
+  searchedAt: string;
+  mode: HybridSearchMode;
+  hitCount: number;
+  hasPhoto: boolean;
+  dHashHex: string | null;
+  result: PersonTraceResultBundle;
+}
+
+export interface StudioKeyboardShortcutItem {
+  keys: string;
+  action: string;
+  section: string;
+}

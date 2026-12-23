@@ -1,0 +1,137 @@
+{
+  "schemaVersion": 1,
+  "appVersion": "1.0.2",
+  "exportedAt": "2026-12-07T18:00:00.000Z",
+  "environment": "local",
+  "entries": [
+    {
+      "key": "serpapi_lens:a4c8e2f19b30d765_0_0_100_100",
+      "dHash": "a4c8e2f19b30d765",
+      "engine": "serpapi_lens",
+      "cachedAt": 1796666400000,
+      "ttlMs": 315360000000,
+      "sourceBuildVersion": "1.0.2",
+      "label": "Interstellar (2014) — Gargantua Black Hole Relativistic Accretion Disk (IMAX 70mm Still)",
+      "cropRegion": {
+        "cropX": 0,
+        "cropY": 0,
+        "cropW": 100,
+        "cropH": 100
+      },
+      "data": {
+        "visual_matches": [
+          {
+            "position": 1,
+            "title": "How Building a Black Hole for Interstellar Led to a Scientific Discovery | WIRED",
+            "link": "https://www.wired.com/2014/10/astrophysics-interstellar-black-hole/",
+            "source": "wired.com",
+            "thumbnail": "/sample/gargantua.jpg",
+            "isExactMatch": true,
+            "matchSubtype": "exact_match"
+          },
+          {
+            "position": 2,
+            "title": "Gravitational Lensing by Spinning Black Holes in Astrophysics, and in the Movie Interstellar (IOPscience)",
+            "link": "https://iopscience.iop.org/article/10.1088/0264-9381/32/6/065001",
+            "source": "iopscience.iop.org",
+            "thumbnail": "/sample/gargantua.jpg",
+            "isExactMatch": true,
+            "matchSubtype": "exact_match"
+          },
+          {
+            "position": 3,
+            "title": "High-Resolution IMAX 70mm Scan of Gargantua Photon Ring — r/space",
+            "link": "https://www.reddit.com/r/space/comments/interstellar_gargantua_dngr_render_analysis/",
+            "source": "reddit.com",
+            "thumbnail": "/assets/aistudio/endurance_photon_slingshot.jpg",
+            "isExactMatch": false,
+            "matchSubtype": "visual_match"
+          }
+        ],
+        "knowledge_graph": [
+          {
+            "title": "Interstellar (2014) — Gargantua Relativistic Render",
+            "subtitle": "Paramount Pictures / Warner Bros. · Double Negative (DNEG)",
+            "link": "https://www.wired.com/2014/10/astrophysics-interstellar-black-hole/"
+          }
+        ]
+      }
+    },
+    {
+      "key": "serpapi_lens:7f3b91c4e8205ad2_0_0_100_100",
+      "dHash": "7f3b91c4e8205ad2",
+      "engine": "serpapi_lens",
+      "cachedAt": 1796580000000,
+      "ttlMs": 315360000000,
+      "sourceBuildVersion": "1.0.0",
+      "label": "Interstellar (2014) — Endurance Docking Spin Sequence (68 RPM IMAX Master)",
+      "cropRegion": {
+        "cropX": 0,
+        "cropY": 0,
+        "cropW": 100,
+        "cropH": 100
+      },
+      "data": {
+        "visual_matches": [
+          {
+            "position": 1,
+            "title": "Interstellar (2014) — \"No Time for Caution\" Docking Scene [4K IMAX HDR]",
+            "link": "https://www.youtube.com/watch?v=a3lcGnMhvsA",
+            "source": "YouTube · Paramount Pictures",
+            "thumbnail": "/sample/frames/interstellar_1.jpg",
+            "isExactMatch": true,
+            "matchSubtype": "exact_match"
+          },
+          {
+            "position": 2,
+            "title": "Hans Zimmer — No Time for Caution (Interstellar Original Motion Picture Soundtrack)",
+            "link": "https://www.youtube.com/watch?v=m3zvVGJrTP8",
+            "source": "YouTube · WaterTower Music",
+            "thumbnail": "/sample/frames/interstellar_2.jpg",
+            "isExactMatch": true,
+            "matchSubtype": "exact_match"
+          }
+        ],
+        "knowledge_graph": [
+          {
+            "title": "Interstellar — Endurance Docking Sequence",
+            "subtitle": "Christopher Nolan · Hoyte van Hoytema (IMAX 70mm)",
+            "link": "https://www.youtube.com/watch?v=a3lcGnMhvsA"
+          }
+        ]
+      }
+    },
+    {
+      "key": "searxng:c18e40b29a7d31f6_0_0_100_100",
+      "dHash": "c18e40b29a7d31f6",
+      "engine": "searxng",
+      "cachedAt": 1796590000000,
+      "ttlMs": 315360000000,
+      "sourceBuildVersion": "1.0.0",
+      "label": "Avengers: Doomsday Official Teaser Trailer — Marvel Studios",
+      "cropRegion": {
+        "cropX": 0,
+        "cropY": 0,
+        "cropW": 100,
+        "cropH": 100
+      },
+      "data": {
+        "query": "Avengers Doomsday trailer Marvel Studios",
+        "results": [
+          {
+            "title": "Avengers: Doomsday | Official Teaser Trailer | Marvel Studios",
+            "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "domain": "youtube.com",
+            "engine": "searxng"
+          },
+          {
+            "title": "Marvel Studios Announces Avengers: Doomsday Theatrical Release",
+            "url": "https://www.marvel.com/movies",
+            "domain": "marvel.com",
+            "engine": "searxng"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Person Trace — OSINT & Public-Footprint Research</title>
+    <meta name="description" content="Open-source intelligence and public-footprint research workstation powered by SearXNG, SerpApi/Google Lens, perceptual dHash caching, and Gemini Google Search grounding." />
+    <meta property="og:title" content="Person Trace — OSINT & Public-Footprint Research" />
+    <meta property="og:description" content="Open-source intelligence and public-footprint research workstation powered by SearXNG, SerpApi/Google Lens, perceptual dHash caching, and Gemini Google Search grounding." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..700;1,8..60,400..600&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/src/index.css" />
+  </head>
+  <body class="bg-[#1A1917] text-[#ECEAE4] antialiased selection:bg-[#D97757]/25 selection:text-[#F4E3DC]">
+    <div id="root"></div>
+    <script>
+      (function () {
+        function isViteWsError(msg, stack) {
+          var combined = String(msg || '') + ' ' + String(stack || '');
+          return (
+            combined.indexOf('WebSocket closed without opened') !== -1 ||
+            combined.indexOf('@vite/client') !== -1
+          );
+        }
+        window.addEventListener(
+          'unhandledrejection',
+          function (event) {
+            var reason = event && event.reason;
+            var msg = reason && (reason.message || String(reason));
+            var stack = reason && reason.stack;
+            if (isViteWsError(msg, stack)) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+        window.addEventListener(
+          'error',
+          function (event) {
+            var msg = event && (event.message || (event.error && event.error.message));
+            var stack = (event && event.filename) || (event && event.error && event.error.stack);
+            if (isViteWsError(msg, stack)) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+            }
+          },
+          true
+        );
+        var NativeWebSocket = window.WebSocket;
+        if (typeof NativeWebSocket === 'function') {
+          function PatchedWebSocket(url, protocols) {
+            var isViteHmr =
+              typeof protocols === 'string'
+                ? protocols.indexOf('vite-hmr') !== -1 || protocols.indexOf('vite-ping') !== -1
+                : Array.isArray(protocols) &&
+                  (protocols.indexOf('vite-hmr') !== -1 || protocols.indexOf('vite-ping') !== -1);
+            if (isViteHmr) {
+              var fakeTarget = new EventTarget();
+              fakeTarget.readyState = 1;
+              fakeTarget.OPEN = 1;
+              fakeTarget.CLOSED = 3;
+              fakeTarget.send = function () {};
+              fakeTarget.close = function () {};
+              return fakeTarget;
+            }
+            return protocols !== undefined
+              ? new NativeWebSocket(url, protocols)
+              : new NativeWebSocket(url);
+          }
+          PatchedWebSocket.prototype = NativeWebSocket.prototype;
+          PatchedWebSocket.CONNECTING = NativeWebSocket.CONNECTING;
+          PatchedWebSocket.OPEN = NativeWebSocket.OPEN;
+          PatchedWebSocket.CLOSING = NativeWebSocket.CLOSING;
+          PatchedWebSocket.CLOSED = NativeWebSocket.CLOSED;
+          window.WebSocket = PatchedWebSocket;
+        }
+      })();
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+
