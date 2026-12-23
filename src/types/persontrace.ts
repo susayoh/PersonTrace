@@ -363,7 +363,7 @@ export interface DisambiguationResult {
   disambiguationError?: string;
 }
 
-export type PivotStatus = 'found' | 'not_found' | 'error' | 'timeout';
+export type PivotStatus = 'found' | 'not_found' | 'error' | 'timeout' | 'unknown';
 
 export interface UsernamePivotHit {
   platform: string;
@@ -376,6 +376,16 @@ export interface UsernamePivotHit {
   createdAt?: string;
   publicMetrics?: Record<string, number | string>;
   checkedAt: string;
+  /** Site category from the bundled dataset (developer/social/creator/...). */
+  category?: string;
+  /** True when the handle was derived from the seed name, not supplied. */
+  derivedFromName?: boolean;
+  /**
+   * For derived handles: profile data (display name / bio) actually matches
+   * the seed name. Uncorroborated derived hits are shown as possibilities,
+   * never fed into disambiguation as identity evidence.
+   */
+  corroborated?: boolean;
 }
 
 export interface EmailPivotResult {
@@ -409,6 +419,10 @@ export interface DomainPivotResult {
   rdapExpiresAt?: string;
   wayback?: WaybackSummary;
   checkedAt: string;
+  /** Subdomains seen in certificate-transparency logs (crt.sh). */
+  subdomains?: string[];
+  certificateCount?: number;
+  earliestCertificateDate?: string;
 }
 
 export type TimelineEventCategory =

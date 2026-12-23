@@ -1,0 +1,567 @@
+/**
+ * Coverage expansion: bundled username-site sweep + name-based public APIs.
+ *
+ * Safety rules (same posture as the rest of PersonTrace):
+ *  - Only fixed, known public hosts from usernameSites.ts / the API list
+ *    below. The handle/name is the only variable, always URL-encoded.
+ *  - No login, no auth walls, no credential anything. Sites that block us
+ *    (403/429/login redirects) report `unknown`, never a guess.
+ *  - Concurrency-capped, per-site timeout, identifying User-Agent,
+ *    aggressive in-memory caching so repeat traces don't re-hammer sites.
+ *  - Everything is fixture-testable: pass `fetchImpl` in tests, no live
+ *    calls are made by the test suite.
+ */
+import type { PivotStatus, UsernamePivotHit } from '../../src/types/persontrace';
+import { USERNAME_SITES, type UsernameSite } from './usernameSites';
+
+export const COVERAGE_USER_AGENT =
+  'PersonTrace-OSINT-Research/1.0 (+https://github.com/susayoh/PersonTrace)';
+
+const DEFAULT_TIMEOUT_MS = 2500;
+const DEFAULT_CONCURRENCY = 24;
+const MAX_BODY_BYTES = 96 * 1024;
+const CACHE_TTL_FOUND_MS = 6 * 60 * 60 * 1000;
+const CACHE_TTL_UNKNOWN_MS = 10 * 60 * 1000;
+
+export interface CoverageOptions {
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  concurrency?: number;
+  now?: Date;
+  /** Restrict the sweep to these site names (tests / fast mode). */
+  onlySites?: string[];
+}
+
+interface CacheEntry {
+  hit: UsernamePivotHit;
+  expiresAt: number;
+}
+const sweepCache = new Map<string, CacheEntry>();
+export function clearCoverageCache(): void {
+  sweepCache.clear();
+}
+
+function fillTemplate(template: string, handle: string): string {
+  return template.split('{handle}').join(encodeURIComponent(handle));
+}
+
+/**
+ * SSRF guard for the sweep: the fetched URL's host must be exactly the host
+ * baked into the dataset template. A handle can never move the request to
+ * another host (encodeURIComponent + this assertion, belt and suspenders).
+ */
+export function assertFixedHost(template: string, filledUrl: string): boolean {
+  try {
+    const t = new URL(template.split('{handle}').join('placeholder'));
+    const f = new URL(filledUrl);
+    // Subdomain templates ({handle}.example.com): filled host must end with
+    // the template's registrable suffix and add exactly one label.
+    if (template.includes('://{handle}.')) {
+      const suffix = t.hostname.replace(/^placeholder\./, '');
+      return f.hostname.endsWith(`.${suffix}`) && f.hostname.split('.').length === suffix.split('.').length + 1;
+    }
+    return f.hostname === t.hostname && f.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+async function readCapped(resp: Response): Promise<string> {
+  try {
+    const reader = resp.body?.getReader();
+    if (!reader) return (await resp.text()).slice(0, MAX_BODY_BYTES);
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        total += value.byteLength;
+        if (total >= MAX_BODY_BYTES) {
+          await reader.cancel().catch(() => undefined);
+          break;
+        }
+      }
+    }
+    return Buffer.concat(chunks).toString('utf8').slice(0, MAX_BODY_BYTES);
+  } catch {
+    return '';
+  }
+}
+
+function classifySiteResponse(
+  site: UsernameSite,
+  status: number,
+  finalUrl: string,
+  body: string
+): PivotStatus {
+  // Bot-wall / rate-limit / auth: we don't know, and we say so.
+  if (status === 401 || status === 403 || status === 429 || status === 503) return 'unknown';
+  if (/\/(login|signin|sign-in|signup|register|auth)(\/|\?|$)/i.test(finalUrl)) return 'unknown';
+  if (status === 404 || status === 410) return 'not_found';
+
+  if (site.detection === 'status') {
+    if (status >= 200 && status < 300) return 'found';
+    return 'unknown';
+  }
+  // api / string detection
+  if (site.notFoundWhen && body.includes(site.notFoundWhen)) return 'not_found';
+  if (site.foundWhen) {
+    if (body.includes(site.foundWhen)) return 'found';
+    // API answered but without the existence marker: genuinely absent
+    // (e.g. Keybase them:[null], Codeforces FAILED handled above).
+    if (status >= 200 && status < 300) return 'not_found';
+    return 'unknown';
+  }
+  if (status >= 200 && status < 300) return 'found';
+  return 'unknown';
+}
+
+async function checkOneSite(
+  site: UsernameSite,
+  handle: string,
+  opts: Required<Pick<CoverageOptions, 'timeoutMs'>> & CoverageOptions,
+  checkedAt: string
+): Promise<UsernamePivotHit> {
+  const profileUrl = fillTemplate(site.profileUrl, handle);
+  const base: UsernamePivotHit = {
+    platform: site.name,
+    handle,
+    url: profileUrl,
+    status: 'unknown',
+    category: site.category,
+    checkedAt,
+  };
+  if (site.handlePattern && !site.handlePattern.test(handle)) {
+    return { ...base, status: 'unknown' };
+  }
+  const checkTemplate = site.checkUrl || site.profileUrl;
+  const checkUrl = fillTemplate(checkTemplate, handle);
+  if (!assertFixedHost(checkTemplate, checkUrl)) {
+    return { ...base, status: 'error' };
+  }
+
+  const cacheKey = `${site.name}:${handle.toLowerCase()}`;
+  const cached = sweepCache.get(cacheKey);
+  const nowMs = (opts.now || new Date()).getTime();
+  if (cached && cached.expiresAt > nowMs) return cached.hit;
+
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+  timer.unref?.();
+  let hit: UsernamePivotHit;
+  try {
+    const resp = await fetchImpl(checkUrl, {
+      headers: { 'User-Agent': COVERAGE_USER_AGENT, Accept: 'text/html,application/json;q=0.9,*/*;q=0.5' },
+      signal: controller.signal,
+      redirect: 'follow',
+    });
+    const body = site.detection === 'status' ? '' : await readCapped(resp);
+    // Drain/cancel status-only bodies so sockets are released promptly.
+    if (site.detection === 'status') await resp.body?.cancel().catch(() => undefined);
+    const status = classifySiteResponse(site, resp.status, resp.url || checkUrl, body);
+    hit = { ...base, status, ...extractRichFields(site.name, body) };
+  } catch (err) {
+    const name = err instanceof Error ? err.name : '';
+    hit = { ...base, status: name === 'AbortError' ? 'timeout' : 'error' };
+  } finally {
+    clearTimeout(timer);
+  }
+
+  sweepCache.set(cacheKey, {
+    hit,
+    expiresAt: nowMs + (hit.status === 'found' || hit.status === 'not_found' ? CACHE_TTL_FOUND_MS : CACHE_TTL_UNKNOWN_MS),
+  });
+  return hit;
+}
+
+/** Pull display name / bio / account-creation date out of API responses. */
+function extractRichFields(
+  siteName: string,
+  body: string
+): Partial<UsernamePivotHit> {
+  if (!body || !body.trim().startsWith('{')) return {};
+  let data: Record<string, unknown>;
+  try {
+    data = JSON.parse(body) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+  const str = (v: unknown, max = 240) =>
+    typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined;
+  const iso = (v: unknown) => {
+    if (typeof v === 'number' && v > 0) {
+      const d = new Date(v < 10_000_000_000 ? v * 1000 : v);
+      return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+    }
+    if (typeof v === 'string' && v.trim()) {
+      const d = new Date(v);
+      return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+    }
+    return undefined;
+  };
+  switch (siteName) {
+    case 'Bluesky':
+      return {
+        displayName: str(data.displayName, 80),
+        bio: str(data.description),
+        avatarUrl: str(data.avatar, 500),
+        createdAt: iso(data.createdAt),
+        publicMetrics:
+          typeof data.followersCount === 'number'
+            ? { followers: data.followersCount }
+            : undefined,
+      };
+    case 'Mastodon.social':
+      return {
+        displayName: str(data.display_name, 80),
+        bio: str(typeof data.note === 'string' ? data.note.replace(/<[^>]+>/g, ' ') : undefined),
+        avatarUrl: str(data.avatar, 500),
+        createdAt: iso(data.created_at),
+        publicMetrics:
+          typeof data.followers_count === 'number'
+            ? { followers: data.followers_count }
+            : undefined,
+      };
+    case 'Chess.com':
+      return {
+        displayName: str(data.name, 80),
+        avatarUrl: str(data.avatar, 500),
+        createdAt: iso(data.joined),
+        publicMetrics:
+          typeof data.followers === 'number' ? { followers: data.followers } : undefined,
+      };
+    case 'Lichess':
+      return {
+        displayName: str((data.profile as Record<string, unknown> | undefined)?.realName, 80),
+        bio: str((data.profile as Record<string, unknown> | undefined)?.bio),
+        createdAt: iso(data.createdAt),
+      };
+    case 'Codeforces': {
+      const user = Array.isArray(data.result) ? (data.result[0] as Record<string, unknown>) : undefined;
+      if (!user) return {};
+      return {
+        displayName: str([user.firstName, user.lastName].filter(Boolean).join(' '), 80),
+        avatarUrl: str(user.avatar, 500),
+        createdAt: iso(user.registrationTimeSeconds),
+        publicMetrics:
+          typeof user.rating === 'number' ? { rating: user.rating } : undefined,
+      };
+    }
+    case 'Hugging Face':
+      return {
+        displayName: str(data.fullname, 80),
+        bio: str(data.details),
+        avatarUrl: str(data.avatarUrl, 500),
+      };
+    case 'Docker Hub':
+      return { displayName: str(data.full_name, 80), createdAt: iso(data.date_joined) };
+    case 'Mixcloud':
+      return { displayName: str(data.name, 80), bio: str(data.biog), createdAt: iso(data.created_time) };
+    case 'Codewars':
+      return {
+        displayName: str(data.name, 80),
+        publicMetrics:
+          typeof data.honor === 'number' ? { honor: data.honor } : undefined,
+      };
+    default:
+      return {};
+  }
+}
+
+/**
+ * Sweep the bundled site dataset for one handle. Parallel with a
+ * concurrency cap; worst case ≈ ceil(sites/concurrency) × timeout, and in
+ * practice most sites answer in well under a second.
+ */
+export async function sweepUsernameSites(
+  handle: string,
+  options: CoverageOptions = {}
+): Promise<UsernamePivotHit[]> {
+  const timeoutMs = options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
+  const concurrency = Math.max(1, Math.min(24, options.concurrency || DEFAULT_CONCURRENCY));
+  const checkedAt = (options.now || new Date()).toISOString();
+  const sites = options.onlySites
+    ? USERNAME_SITES.filter((s) => options.onlySites!.includes(s.name))
+    : USERNAME_SITES;
+
+  const results: UsernamePivotHit[] = new Array(sites.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(concurrency, sites.length) }, async () => {
+    for (;;) {
+      const idx = next++;
+      if (idx >= sites.length) return;
+      results[idx] = await checkOneSite(sites[idx], handle, { ...options, timeoutMs }, checkedAt);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+/** Probable handles for a name-only seed, most-likely first. */
+export function deriveHandlesFromName(fullName: string): string[] {
+  const parts = (fullName || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .split(/[^a-z0-9]+/)
+    .filter((p) => p.length >= 2);
+  if (parts.length < 2) return parts.length === 1 && parts[0].length >= 3 ? [parts[0]] : [];
+  const first = parts[0];
+  const last = parts[parts.length - 1];
+  const candidates = [
+    `${first}${last}`,
+    `${first}.${last}`,
+    `${first}_${last}`,
+    `${first[0]}${last}`,
+    `${first}${last[0]}`,
+  ];
+  return Array.from(new Set(candidates)).filter((h) => h.length >= 3 && h.length <= 39);
+}
+
+/**
+ * A derived-handle hit only counts as identity evidence when the profile
+ * itself names the person. Presence of *someone* with that handle is not
+ * evidence it's *this* person.
+ */
+export function isCorroboratedForName(hit: UsernamePivotHit, fullName: string): boolean {
+  if (hit.status !== 'found') return false;
+  const tokens = (fullName || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3);
+  if (tokens.length === 0) return false;
+  const haystack = `${hit.displayName || ''} ${hit.bio || ''}`.toLowerCase();
+  if (!haystack.trim()) return false;
+  return tokens.every((t) => haystack.includes(t));
+}
+
+export interface NameSourceHit {
+  title: string;
+  url: string;
+  snippet: string;
+  domain: string;
+  engine: string;
+  publishedDate?: string;
+}
+
+async function fetchJson(
+  url: string,
+  opts: CoverageOptions,
+  timeoutMs: number
+): Promise<unknown | null> {
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+  try {
+    const resp = await fetchImpl(url, {
+      headers: { 'User-Agent': COVERAGE_USER_AGENT, Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!resp.ok) return null;
+    return JSON.parse(await readCapped(resp)) as unknown;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Name-based public APIs that need no key: Wikidata, Wikipedia, OpenAlex,
+ * Semantic Scholar, ORCID public search, Internet Archive. These are the
+ * sources that make a name-only seed produce more than generic web hits —
+ * and several carry real dates for the timeline.
+ */
+export async function lookupNameSources(
+  fullName: string,
+  options: CoverageOptions = {}
+): Promise<NameSourceHit[]> {
+  const name = (fullName || '').trim();
+  if (name.length < 3) return [];
+  const timeoutMs = options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : 4000;
+  const q = encodeURIComponent(name);
+
+  const wikidata = async (): Promise<NameSourceHit[]> => {
+    const data = (await fetchJson(
+      `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${q}&language=en&format=json&limit=3`,
+      options, timeoutMs
+    )) as { search?: Array<Record<string, unknown>> } | null;
+    return (data?.search || [])
+      .filter((e) => typeof e.id === 'string' && typeof e.label === 'string')
+      .map((e) => ({
+        title: `${e.label as string} — Wikidata`,
+        url: `https://www.wikidata.org/wiki/${e.id as string}`,
+        snippet: typeof e.description === 'string' ? e.description : 'Wikidata entity match.',
+        domain: 'wikidata.org',
+        engine: 'Wikidata API',
+      }));
+  };
+
+  const wikipedia = async (): Promise<NameSourceHit[]> => {
+    const data = (await fetchJson(
+      `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${q}&format=json&srlimit=3`,
+      options, timeoutMs
+    )) as { query?: { search?: Array<Record<string, unknown>> } } | null;
+    return (data?.query?.search || [])
+      .filter((e) => typeof e.title === 'string')
+      .map((e) => ({
+        title: `${e.title as string} — Wikipedia`,
+        url: `https://en.wikipedia.org/wiki/${encodeURIComponent((e.title as string).replace(/ /g, '_'))}`,
+        snippet:
+          typeof e.snippet === 'string'
+            ? e.snippet.replace(/<[^>]+>/g, '').slice(0, 280)
+            : 'Wikipedia article match.',
+        domain: 'en.wikipedia.org',
+        engine: 'Wikipedia API',
+        publishedDate: typeof e.timestamp === 'string' ? e.timestamp.slice(0, 10) : undefined,
+      }));
+  };
+
+  const openAlex = async (): Promise<NameSourceHit[]> => {
+    const data = (await fetchJson(
+      `https://api.openalex.org/authors?search=${q}&per-page=3`,
+      options, timeoutMs
+    )) as { results?: Array<Record<string, unknown>> } | null;
+    return (data?.results || [])
+      .filter((a) => typeof a.display_name === 'string' && typeof a.id === 'string')
+      .map((a) => {
+        const inst = Array.isArray(a.last_known_institutions)
+          ? (a.last_known_institutions[0] as Record<string, unknown> | undefined)
+          : undefined;
+        const works = typeof a.works_count === 'number' ? a.works_count : undefined;
+        const cited = typeof a.cited_by_count === 'number' ? a.cited_by_count : undefined;
+        return {
+          title: `${a.display_name as string} — OpenAlex author`,
+          url: a.id as string,
+          snippet: [
+            inst?.display_name ? `Institution: ${inst.display_name as string}.` : '',
+            works !== undefined ? `${works} works.` : '',
+            cited !== undefined ? `${cited} citations.` : '',
+          ].filter(Boolean).join(' ') || 'OpenAlex author record.',
+          domain: 'openalex.org',
+          engine: 'OpenAlex API',
+        };
+      });
+  };
+
+  const semanticScholar = async (): Promise<NameSourceHit[]> => {
+    const data = (await fetchJson(
+      `https://api.semanticscholar.org/graph/v1/author/search?query=${q}&fields=name,affiliations,paperCount,citationCount,homepage&limit=3`,
+      options, timeoutMs
+    )) as { data?: Array<Record<string, unknown>> } | null;
+    return (data?.data || [])
+      .filter((a) => typeof a.name === 'string' && typeof a.authorId === 'string')
+      .map((a) => ({
+        title: `${a.name as string} — Semantic Scholar`,
+        url: `https://www.semanticscholar.org/author/${a.authorId as string}`,
+        snippet: [
+          Array.isArray(a.affiliations) && a.affiliations[0]
+            ? `Affiliation: ${String(a.affiliations[0])}.`
+            : '',
+          typeof a.paperCount === 'number' ? `${a.paperCount} papers.` : '',
+          typeof a.citationCount === 'number' ? `${a.citationCount} citations.` : '',
+        ].filter(Boolean).join(' ') || 'Semantic Scholar author record.',
+        domain: 'semanticscholar.org',
+        engine: 'Semantic Scholar API',
+      }));
+  };
+
+  const orcid = async (): Promise<NameSourceHit[]> => {
+    const data = (await fetchJson(
+      `https://pub.orcid.org/v3.0/search/?q=${q}&rows=3`,
+      options, timeoutMs
+    )) as { result?: Array<Record<string, unknown>> } | null;
+    return (data?.result || [])
+      .map((r) => {
+        const idObj = r['orcid-identifier'] as Record<string, unknown> | undefined;
+        const path = typeof idObj?.path === 'string' ? idObj.path : undefined;
+        return path
+          ? {
+              title: `${name} — ORCID ${path}`,
+              url: `https://orcid.org/${path}`,
+              snippet: 'ORCID public record match for this name.',
+              domain: 'orcid.org',
+              engine: 'ORCID API',
+            }
+          : null;
+      })
+      .filter((x): x is NameSourceHit => Boolean(x));
+  };
+
+  const archive = async (): Promise<NameSourceHit[]> => {
+    const data = (await fetchJson(
+      `https://archive.org/advancedsearch.php?q=${encodeURIComponent(`creator:"${name}"`)}&fl[]=identifier,title,date&rows=3&output=json`,
+      options, timeoutMs
+    )) as { response?: { docs?: Array<Record<string, unknown>> } } | null;
+    return (data?.response?.docs || [])
+      .filter((d) => typeof d.identifier === 'string')
+      .map((d) => ({
+        title: `${typeof d.title === 'string' ? d.title : name} — Internet Archive`,
+        url: `https://archive.org/details/${d.identifier as string}`,
+        snippet: 'Internet Archive item with this creator name.',
+        domain: 'archive.org',
+        engine: 'Internet Archive API',
+        publishedDate:
+          typeof d.date === 'string' && /^\d{4}/.test(d.date) ? d.date.slice(0, 10) : undefined,
+      }));
+  };
+
+  const settled = await Promise.allSettled([
+    wikidata(), wikipedia(), openAlex(), semanticScholar(), orcid(), archive(),
+  ]);
+  const out: NameSourceHit[] = [];
+  const seen = new Set<string>();
+  for (const item of settled) {
+    if (item.status !== 'fulfilled') continue;
+    for (const hit of item.value) {
+      if (seen.has(hit.url)) continue;
+      seen.add(hit.url);
+      out.push(hit);
+    }
+  }
+  return out;
+}
+
+/**
+ * Certificate-transparency lookup for a domain (crt.sh): subdomains that
+ * have ever had certs, plus the earliest cert date for the timeline.
+ * Domain is validated by the caller (normalizeDomain) before this runs.
+ */
+export async function lookupCertificateTransparency(
+  domain: string,
+  options: CoverageOptions = {}
+): Promise<{ subdomains: string[]; certificateCount: number; earliestCertificateDate?: string } | undefined> {
+  const timeoutMs = options.timeoutMs && options.timeoutMs > 0 ? Math.max(options.timeoutMs, 6000) : 8000;
+  const data = await fetchJson(
+    `https://crt.sh/?q=${encodeURIComponent(`%.${domain}`)}&output=json`,
+    options, timeoutMs
+  );
+  if (!Array.isArray(data)) return undefined;
+  const subs = new Set<string>();
+  let earliest: string | undefined;
+  for (const row of data.slice(0, 2000)) {
+    const r = row as Record<string, unknown>;
+    const names = typeof r.name_value === 'string' ? r.name_value.split('\n') : [];
+    for (const n of names) {
+      const clean = n.trim().toLowerCase().replace(/^\*\./, '');
+      if (clean.endsWith(`.${domain}`) && clean !== domain) subs.add(clean);
+    }
+    const belongsToDomain = names.some((n) => {
+      const clean = n.trim().toLowerCase().replace(/^\*\./, '');
+      return clean === domain || clean.endsWith(`.${domain}`);
+    });
+    const notBefore = typeof r.not_before === 'string' ? r.not_before.slice(0, 10) : undefined;
+    if (belongsToDomain && notBefore && /^\d{4}-\d{2}-\d{2}$/.test(notBefore) && (!earliest || notBefore < earliest)) {
+      earliest = notBefore;
+    }
+  }
+  return {
+    subdomains: Array.from(subs).sort().slice(0, 40),
+    certificateCount: data.length,
+    earliestCertificateDate: earliest,
+  };
+}

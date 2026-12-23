@@ -69,7 +69,9 @@ export function buildEntityGraph(
 ): EntityGraphData {
   const cleanSeed = (seedLabel || '').trim();
   const hasCandidates = Array.isArray(candidates) && candidates.length > 0;
-  const foundUsers = (pivots?.usernames || []).filter((u) => u.status === 'found');
+  const foundUsers = (pivots?.usernames || [])
+    .filter((u) => u.status === 'found' && (!u.derivedFromName || u.corroborated))
+    .slice(0, 12);
   const hasEmailPivot = Boolean(pivots?.email);
   const hasDomainPivot = Boolean(pivots?.domain);
   const hasRawSources = Array.isArray(rawSources) && rawSources.length > 0;

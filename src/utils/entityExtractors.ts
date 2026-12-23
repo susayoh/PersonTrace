@@ -654,7 +654,8 @@ const GENERIC_ORG_STOPWORDS = new Set([
  */
 export function extractHandlesFromSources(
   sources: DisambiguatedSource[],
-  limit = 10
+  limit = 10,
+  seedName?: string
 ): DiscoveredHandle[] {
   const byHandle = new Map<
     string,
@@ -706,6 +707,14 @@ export function extractHandlesFromSources(
     }
   }
 
+  const seedTokens = (seedName || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3);
+  const resemblesSeed = (handle: string) =>
+    seedTokens.length > 0 &&
+    seedTokens.some((t) => handle.replace(/[^a-z0-9]/g, '').includes(t));
+
   return Array.from(byHandle.entries())
     .map(([handle, meta]) => ({
       handle,
@@ -713,11 +722,18 @@ export function extractHandlesFromSources(
       platformHint: meta.platformHint,
       sampleUrl: meta.sampleUrl,
     }))
+    // Noise gate: a handle mentioned once in passing (e.g. @cb_doge in a
+    // news snippet) is not an identity pivot. Keep handles that recur, sit
+    // on a real profile URL, or actually resemble the seed name.
+    .filter(
+      (h) => h.sourceCount >= 2 || h.platformHint !== 'Mention' || resemblesSeed(h.handle)
+    )
     .sort((a, b) => {
-      if (b.sourceCount !== a.sourceCount) return b.sourceCount - a.sourceCount;
-      const aProf = a.platformHint !== 'Mention' ? 1 : 0;
-      const bProf = b.platformHint !== 'Mention' ? 1 : 0;
-      return bProf - aProf || a.handle.localeCompare(b.handle);
+      const score = (h: DiscoveredHandle) =>
+        h.sourceCount * 2 +
+        (h.platformHint !== 'Mention' ? 2 : 0) +
+        (resemblesSeed(h.handle) ? 3 : 0);
+      return score(b) - score(a) || a.handle.localeCompare(b.handle);
     })
     .slice(0, limit);
 }
@@ -809,7 +825,7 @@ export function extractDiscoveredIdentifiers(
   sources: DisambiguatedSource[],
   seedName?: string
 ): DiscoveredIdentifiers {
-  const handles = extractHandlesFromSources(sources, 8);
+  const handles = extractHandlesFromSources(sources, 8, seedName);
   const { orgs, roles } = extractKeyFactsFromSources(sources, seedName);
 
   const domainCounts = new Map<string, { count: number; sampleUrl?: string }>();
@@ -823,8 +839,37 @@ export function extractDiscoveredIdentifiers(
     domainCounts.set(dom, cur);
   }
 
+  const seedTokens = (seedName || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3);
+  const orgTokens = orgs
+    .flatMap((o) => o.toLowerCase().split(/[^a-z0-9]+/))
+    .filter((t) => t.length >= 3);
+  const domainResembles = (domain: string) => {
+    // Any label counts: blog.samaltman.com resembles "Sam Altman" via the
+    // registrable label, not the subdomain.
+    const labels = domain.split('.').slice(0, -1).map((l) => l.replace(/[^a-z0-9]/g, ''));
+    const joined = labels.join('');
+    return [...seedTokens, ...orgTokens].some(
+      (t) => joined.includes(t) || labels.some((l) => l.length >= 3 && t.includes(l))
+    );
+  };
+
   const domains: DiscoveredDomain[] = Array.from(domainCounts.entries())
-    .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
+    // News/reference/social domains are where coverage lives, not identity
+    // pivots — usatoday.com tells you nothing about the person. A domain
+    // pivots only if it recurs or resembles the person/org (tesla.com).
+    .filter(([domain, meta]) => {
+      const category = classifySourceCategory(`https://${domain}/`, domain);
+      if (category === 'News & Media' || category === 'Reference / Wiki') return false;
+      if (category === 'Social / Profiles') return false;
+      return meta.count >= 2 || domainResembles(domain);
+    })
+    .sort((a, b) => {
+      const score = (d: string, c: number) => c * 2 + (domainResembles(d) ? 3 : 0);
+      return score(b[0], b[1].count) - score(a[0], a[1].count) || a[0].localeCompare(b[0]);
+    })
     .slice(0, 8)
     .map(([domain, meta]) => ({
       domain,

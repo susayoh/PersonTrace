@@ -79,6 +79,7 @@ import {
   sanitizeServerErrorMessage,
 } from './server/search/qaEngine';
 import { executeDeepImageOriginPipeline } from './server/search/imageOriginPipeline';
+import { deriveHandlesFromName, lookupNameSources } from './server/search/coverage';
 import { globalCacheManager } from './server/services/cacheManager';
 import type { CacheImportMode } from './src/types/cache';
 
@@ -150,11 +151,40 @@ function buildSeedQueries(seed: PersonSeedInput): string[] {
   if (domain && fullName) queries.push(`"${fullName}" site:${domain}`);
   else if (domain) queries.push(`site:${domain}`);
 
-  if (fullName && !alias && !domain) {
-    queries.push(`${fullName} github OR linkedin OR portfolio`);
+  if (fullName) {
+    // Platform-targeted queries: these surface profile pages that generic
+    // web search buries under news coverage of famous namesakes.
+    queries.push(
+      `"${fullName}" (site:linkedin.com/in OR site:github.com OR site:x.com OR site:youtube.com/@)`
+    );
+    queries.push(`"${fullName}" profile OR biography OR interview`);
+    const parts = fullName.split(/\s+/).filter(Boolean);
+    if (parts.length > 2) {
+      // Middle-name/initial variants: "John Q Public" also appears as
+      // "John Public" in most indexes.
+      queries.push(`"${parts[0]} ${parts[parts.length - 1]}"`);
+    }
+    if (!alias && !domain) {
+      queries.push(`${fullName} github OR linkedin OR portfolio`);
+    }
   }
 
-  return Array.from(new Set(queries.map((q) => q.trim()).filter(Boolean))).slice(0, 4);
+  return Array.from(new Set(queries.map((q) => q.trim()).filter(Boolean))).slice(0, 6);
+}
+
+/**
+ * Race a provider task against a deadline. A slow source (Render SearXNG
+ * cold start, a hung API) degrades to "no results from that source"
+ * instead of stalling the whole trace — partial results beat no results.
+ */
+function withDeadline<T>(task: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([
+    task.catch(() => fallback),
+    new Promise<T>((resolve) => {
+      const timer = setTimeout(() => resolve(fallback), ms);
+      timer.unref?.();
+    }),
+  ]);
 }
 
 /**
@@ -951,16 +981,27 @@ async function executePersonTracePipeline(
           }).catch(() => null)
         : Promise.resolve(null);
 
+    // Expanded queries run in parallel against SearXNG (cheap, no quota);
+    // paid providers (SerpApi/Serper) stay on the primary query only.
+    const quickQueryBudget = mode === 'deep' ? 4 : mode === 'fast' ? 1 : 3;
     const quickSearchTask =
       queriesExecuted.length > 0
-        ? runQuickSearch({
-            query: primaryQuery,
-            tab: 'all',
-            pageno: 1,
-            safeSearchOff,
-            searxngUrl: activeSearxngUrl,
-          }).catch(() => null)
-        : Promise.resolve(null);
+        ? Promise.all(
+            queriesExecuted.slice(0, quickQueryBudget).map((q) =>
+              withDeadline(
+                runQuickSearch({
+                  query: q,
+                  tab: 'all',
+                  pageno: 1,
+                  safeSearchOff,
+                  searxngUrl: activeSearxngUrl,
+                }),
+                mode === 'deep' ? 12000 : 8000,
+                null
+              )
+            )
+          )
+        : Promise.resolve([]);
 
     const imageTask =
       hasPhoto && seed.profilePhotoDataUrl
@@ -984,8 +1025,24 @@ async function executePersonTracePipeline(
           }).catch(() => null)
         : Promise.resolve(null);
 
+    // Name-only seeds used to get NO username pivots at all. Derive the
+    // most probable handle and sweep it; hits are marked derived and only
+    // corroborated ones (profile names the person) become evidence.
+    const derivedHandles = !seed.alias && seed.fullName ? deriveHandlesFromName(seed.fullName) : [];
     const usernamePivotTask = seed.alias
-      ? pivotUsername(seed.alias).catch(() => [])
+      ? withDeadline(pivotUsername(seed.alias, { seedName: seed.fullName || undefined }), 12000, [])
+      : derivedHandles.length > 0
+        ? withDeadline(
+            pivotUsername(derivedHandles[0], {
+              seedName: seed.fullName,
+              derivedFromName: true,
+            }),
+            12000,
+            []
+          )
+        : Promise.resolve([]);
+    const nameSourcesTask = seed.fullName
+      ? withDeadline(lookupNameSources(seed.fullName), 6000, [])
       : Promise.resolve([]);
     const emailPivotTask = seed.email
       ? pivotEmail(seed.email).catch(() => undefined)
@@ -997,25 +1054,36 @@ async function executePersonTracePipeline(
         ? pivotDomain(domainPivotTarget).catch(() => undefined)
         : Promise.resolve(undefined);
 
-    const hasAnyPivotSeed = Boolean(seed.alias || seed.email || (domainPivotTarget && normalizeDomain(domainPivotTarget)));
+    const hasAnyPivotSeed = Boolean(
+      seed.alias || derivedHandles.length > 0 || seed.email ||
+        (domainPivotTarget && normalizeDomain(domainPivotTarget))
+    );
     if (hasAnyPivotSeed) {
-      emit('pivots', 'active', 'Checking GitHub, Reddit, HN, RDAP, Wayback & OpenPGP…');
+      emit(
+        'pivots',
+        'active',
+        derivedHandles.length > 0
+          ? `Sweeping ~75 sites for derived handle @${derivedHandles[0]} + name APIs…`
+          : 'Sweeping ~75 sites for handle + RDAP, Wayback, CT logs & OpenPGP…'
+      );
     }
 
     const [
       textOutcome,
-      quickOutcome,
+      quickOutcomes,
       imageOutcome,
       usernamePivotHits,
       emailPivotResult,
       domainPivotResult,
+      nameSourceHits,
     ] = await Promise.all([
-      textSearchTask,
+      withDeadline(textSearchTask, mode === 'deep' ? 20000 : mode === 'fast' ? 7000 : 10000, null),
       quickSearchTask,
-      imageTask,
+      withDeadline(imageTask, 18000, null),
       usernamePivotTask,
-      emailPivotTask,
-      domainPivotTask,
+      withDeadline(emailPivotTask, 8000, undefined),
+      withDeadline(domainPivotTask, 10000, undefined),
+      nameSourcesTask,
     ]);
 
     emit('search', 'done', 'Multi-engine web search complete');
@@ -1025,7 +1093,8 @@ async function executePersonTracePipeline(
       hasAnyPivotSeed ? 'Identifier pivots completed' : 'No alias, email, or domain provided'
     );
 
-    if (quickOutcome && Array.isArray(quickOutcome.results)) {
+    for (const quickOutcome of quickOutcomes) {
+      if (!quickOutcome || !Array.isArray(quickOutcome.results)) continue;
       enginesUsed.add(activeSearxngUrl ? 'SearXNG' : 'Public Web');
       for (const r of quickOutcome.results.slice(0, 12)) {
         pushHit({
@@ -1038,6 +1107,17 @@ async function executePersonTracePipeline(
         });
       }
     }
+    for (const ns of nameSourceHits) {
+      enginesUsed.add(ns.engine);
+      pushHit({
+        title: ns.title,
+        url: ns.url,
+        domain: ns.domain,
+        engine: ns.engine,
+        snippet: ns.snippet,
+        publishedDate: ns.publishedDate,
+      });
+    }
 
     if (textOutcome) {
       if (activeSerpKey) enginesUsed.add('SerpApi');
@@ -1046,7 +1126,7 @@ async function executePersonTracePipeline(
       if (textOutcome.serpapiStatus?.providerUsed) {
         enginesUsed.add(String(textOutcome.serpapiStatus.providerUsed));
       }
-      for (const r of (textOutcome.results || []).slice(0, 16)) {
+      for (const r of (textOutcome.results || []).slice(0, 30)) {
         pushHit({
           title: r.title,
           url: r.url,
@@ -1173,7 +1253,8 @@ async function executePersonTracePipeline(
         email: emailPivotResult,
         domain: domainPivotResult,
       },
-      { querySeed: primaryQuery, candidates: [], unassignedSources: rawSourcesForDisambiguation }
+      { querySeed: primaryQuery, candidates: [], unassignedSources: rawSourcesForDisambiguation },
+      { datedSources: hits }
     );
     if (onPartial) {
       onPartial({
@@ -1347,7 +1428,10 @@ async function executePersonTracePipeline(
       return resDisamb;
     });
 
-    const [, disambiguation] = await Promise.all([synthesisTask, disambiguationTask]);
+    const [, disambiguation] = await Promise.all([
+      withDeadline(synthesisTask, mode === 'deep' ? 20000 : 9000, undefined),
+      disambiguationTask,
+    ]);
 
     if (abortSignal?.aborted) {
       return { status: 499, aborted: true, error: 'Trace cancelled.' };
@@ -1396,7 +1480,8 @@ async function executePersonTracePipeline(
         email: emailPivotResult,
         domain: domainPivotResult,
       },
-      disambiguation
+      disambiguation,
+      { datedSources: hits }
     );
     const pivots: PivotBundle = {
       usernames: usernamePivotHits,
