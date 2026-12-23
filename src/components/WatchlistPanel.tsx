@@ -62,7 +62,7 @@ export const WatchlistPanel: React.FC<Props> = ({ seed, mode }) => {
       </div>
       {notice && <p className="text-[11px] font-mono text-[#A6A29A]">{notice}</p>}
       {entries.length === 0 && !notice && (
-        <p className="text-[11px] font-mono text-[#8E8A82]">No watched subjects. Re-runs are off by default; enable per entry.</p>
+        <p className="text-[11px] font-mono text-[#8E8A82]">Watch a subject to detect new profiles, bio changes, and confidence shifts. Scheduled re-runs stay off until you enable them.</p>
       )}
       <ul className="space-y-1.5">
         {entries.map((e) => (

@@ -11,6 +11,7 @@ import {
   normalizeMatchUrl,
 } from './src/utils/searchHelpers';
 import { computeDeterministicDHash64 } from './src/utils/searchPrep';
+import { buildEvidenceSynthesis, synthesisReportToText } from './src/utils/evidenceSynthesis';
 import type {
   AggregatedLensMatch,
   DisambiguatedSource,
@@ -1085,7 +1086,7 @@ async function executePersonTracePipeline(
 
     // Expanded queries run in parallel against SearXNG (cheap, no quota);
     // paid providers (SerpApi/Serper) stay on the primary query only.
-    const quickQueryBudget = mode === 'deep' ? 6 : mode === 'fast' ? 1 : 4;
+    const quickQueryBudget = mode === 'deep' ? 4 : mode === 'fast' ? 1 : 2;
     const quickSearchTask =
       queriesExecuted.length > 0
         ? Promise.all(
@@ -1134,21 +1135,34 @@ async function executePersonTracePipeline(
     const sweepTier = mode === 'fast' ? ('core' as const) : ('all' as const);
     const sweepBudgetMs = mode === 'deep' ? 18000 : mode === 'fast' ? 8000 : 11000;
     const pivotDeadlineMs = sweepBudgetMs + 5000;
+    // Quality pass: structured sources (Wikidata, name APIs, extended
+    // APIs, web search) get first claim on egress. The 175-site sweep
+    // starts after a short stagger so it cannot starve them — that
+    // starvation was collapsing candidate/timeline/graph quality.
+    const sweepStaggerMs = mode === 'fast' ? 0 : 1500;
+    const delayedPivot = (fn: () => Promise<UsernamePivotHit[]>) =>
+      new Promise<UsernamePivotHit[]>((resolve) =>
+        setTimeout(() => fn().then(resolve, () => resolve([])), sweepStaggerMs)
+      );
     const usernamePivotTask = seed.alias
       ? withDeadline(
-          pivotUsername(seed.alias, { seedName: seed.fullName || undefined, sweepTier, sweepBudgetMs }),
-          pivotDeadlineMs,
+          delayedPivot(() =>
+            pivotUsername(seed.alias!, { seedName: seed.fullName || undefined, sweepTier, sweepBudgetMs })
+          ),
+          pivotDeadlineMs + sweepStaggerMs,
           []
         )
       : derivedHandles.length > 0
         ? withDeadline(
-            pivotUsername(derivedHandles[0], {
-              seedName: seed.fullName,
-              derivedFromName: true,
-              sweepTier,
-              sweepBudgetMs,
-            }),
-            pivotDeadlineMs,
+            delayedPivot(() =>
+              pivotUsername(derivedHandles[0], {
+                seedName: seed.fullName,
+                derivedFromName: true,
+                sweepTier,
+                sweepBudgetMs,
+              })
+            ),
+            pivotDeadlineMs + sweepStaggerMs,
             []
           )
         : Promise.resolve([]);
@@ -1161,11 +1175,7 @@ async function executePersonTracePipeline(
     const extendedSourcesTask =
       seed.fullName && mode !== 'fast'
         ? withDeadline(
-            // Slight stagger so the username sweep + core search get
-            // first claim on egress; extended sources still overlap.
-            new Promise((resolve) => setTimeout(resolve, 2000)).then(() =>
-              lookupExtendedNameSources(seed.fullName!, { deep: mode === 'deep' })
-            ),
+            lookupExtendedNameSources(seed.fullName!, { deep: mode === 'deep' }),
             mode === 'deep' ? 20000 : 16000,
             { hits: [], timelineEvents: [] }
           )
@@ -1184,7 +1194,7 @@ async function executePersonTracePipeline(
     // First Wayback captures for corroborated profiles + seed domain.
     const waybackTask = usernamePivotTask.then(async (sweepHits) => {
       const profileUrls = sweepHits
-        .filter((h) => h.status === 'found' && (!h.derivedFromName || h.corroborated))
+        .filter((h) => h.status === 'found' && (h.corroborated === true || (!h.derivedFromName && h.expansionDepth !== 2)))
         .map((h) => h.url);
       const domainUrl = domainPivotTarget && normalizeDomain(domainPivotTarget)
         ? `https://${normalizeDomain(domainPivotTarget)}`
@@ -1506,7 +1516,7 @@ async function executePersonTracePipeline(
             .join(', ')}.`
         : `No live matches returned for "${primaryQuery}". Try broadening your seed identifiers or checking provider settings.`;
     let summary = cleanFallbackSummary;
-    const suggestedQueries = new Set<string>(queriesExecuted.length > 0 ? queriesExecuted : []);
+    const suggestedQueries = new Set<string>();
     if (seed.alias) suggestedQueries.add(`"${seed.alias}" github OR x OR reddit`);
     if (seed.domain) suggestedQueries.add(`site:${seed.domain.replace(/^https?:\/\//i, '')}`);
     if (seed.fullName && !seed.domain) suggestedQueries.add(`"${seed.fullName}" interview OR profile`);
@@ -1606,9 +1616,12 @@ async function executePersonTracePipeline(
           seed.email ? `Email: ${seed.email}` : '',
           seed.domain ? `Domain: ${seed.domain}` : '',
           `Observed hits (${hits.length}): ${hits
-            .slice(0, 6)
-            .map((h) => `${h.title} (${h.domain})`)
-            .join('; ')}`,
+            .slice(0, 12)
+            .map((h) => `${h.title} (${h.domain}) — ${(h.snippet || '').slice(0, 160)} [${h.url}]`)
+            .join('\n')}`,
+          `Corroborated profiles: ${partialUsernameHits.filter((u) => u.status === 'found' && (u.corroborated === true || (!u.derivedFromName && u.expansionDepth !== 2))).slice(0, 12).map((u) => `${u.platform} @${u.handle}${u.displayName ? ` (${u.displayName})` : ''}`).join(', ') || 'none'}`,
+          `Organizations: ${organizationsNow().slice(0, 10).map((o) => `${o.relationLabel} ${o.name}`).join('; ') || 'none corroborated'}`,
+          'Cite sources inline as [domain] for factual claims. Explicitly state what remains unknown or ambiguous. Do not treat uncorroborated handle matches as identity evidence.',
         ]
           .filter(Boolean)
           .join('\n');
@@ -1707,6 +1720,28 @@ async function executePersonTracePipeline(
 
     disambiguation.candidates = applyIdentityLinkSignals(disambiguation.candidates, identityGraph);
 
+    // Attach corroborated profile sources to a lone candidate so the card
+    // shows the evidence the synthesis counts (confidence unchanged: the
+    // calibration caps still govern the number).
+    if (disambiguation.candidates.length === 1) {
+      const cand = disambiguation.candidates[0];
+      const have = new Set(cand.sources.map((s) => normalizeMatchUrl(s.url)));
+      for (const u of partialUsernameHits) {
+        if (cand.sources.length >= 14) break;
+        if (!(u.status === 'found' && (u.corroborated === true || (!u.derivedFromName && u.expansionDepth !== 2)))) continue;
+        if (have.has(normalizeMatchUrl(u.url))) continue;
+        have.add(normalizeMatchUrl(u.url));
+        cand.sources.push({
+          title: `${u.platform} @${u.handle}${u.displayName ? ` (${u.displayName})` : ''}`,
+          url: u.url,
+          snippet: u.bio || `${u.platform} profile naming ${u.displayName || 'the seed identity'} (handle @${u.handle}).`,
+          domain: extractDomain(u.url),
+        });
+        if (!cand.usernames.includes(u.handle)) cand.usernames.push(u.handle);
+      }
+      cand.usernames = cand.usernames.slice(0, 8);
+    }
+
     // Photo appearance cross-checks vs structured Wikidata facts: weak
     // signals only (+2/-3 max), applied only to the candidate matching the
     // Wikidata entity. Appearance never decides identity alone.
@@ -1769,6 +1804,27 @@ async function executePersonTracePipeline(
       disambiguation,
       { datedSources: hits, extraEvents: extraTimelineEvents() }
     );
+    const synthesisReport = buildEvidenceSynthesis({
+      seedLabel: likelyIdentity,
+      subjectDescription: resolvedAvatar.subjectDescription,
+      candidates: disambiguation.candidates,
+      usernames: partialUsernameHits,
+      organizations: organizationsNow(),
+      timelineEvents,
+      hits,
+      identityLinks: identityGraph
+        ? {
+            verified: identityGraph.links.filter((l) => l.verified).length,
+            unverified: identityGraph.links.filter((l) => !l.verified).length,
+          }
+        : undefined,
+      enginesUsed: Array.from(enginesUsed),
+    });
+    if (summary === cleanFallbackSummary) {
+      summary = synthesisReportToText(synthesisReport);
+    } else {
+      synthesisReport.generatedBy = 'gemini+deterministic';
+    }
     const pivots: PivotBundle = {
       usernames: partialUsernameHits.length > 0 ? partialUsernameHits : usernamePivotHits,
       email: emailPivotResult,
@@ -1804,6 +1860,7 @@ async function executePersonTracePipeline(
       },
       queriesExecuted,
       summary,
+      synthesisReport,
       likelyIdentity,
       subjectDescription: resolvedAvatar.subjectDescription,
       avatarUrl: resolvedAvatar.avatarUrl,

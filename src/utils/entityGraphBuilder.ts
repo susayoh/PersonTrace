@@ -94,7 +94,7 @@ export function buildEntityGraph(
   const cleanSeed = (seedLabel || '').trim();
   const hasCandidates = Array.isArray(candidates) && candidates.length > 0;
   const foundUsers = (pivots?.usernames || [])
-    .filter((u) => u.status === 'found' && (!u.derivedFromName || u.corroborated))
+    .filter((u) => u.status === 'found' && (u.corroborated === true || (!u.derivedFromName && u.expansionDepth !== 2)))
     .slice(0, 24);
   const hasEmailPivot = Boolean(pivots?.email);
   const hasDomainPivot = Boolean(pivots?.domain);
@@ -254,6 +254,7 @@ export function buildEntityGraph(
   const orgRelationRank = (r: string) =>
     r === 'founded' ? 5 : r === 'owner' ? 4 : r === 'position' ? 3 : r === 'employer' ? 2 : 1;
   const sortedOrgs = [...(pivots?.organizations || [])]
+    .filter((o) => !/^owner of\b/i.test(o.name) && !(o.relation === 'owner' && /'s\s|roadster|vehicle/i.test(o.name)) && !/\bholdings?\s+(i{1,3}|iv|v|\d+)\b/i.test(o.name))
     .sort((a, b) =>
       (orgRelationRank(b.relation) + (b.startDate ? 2 : 0)) -
         (orgRelationRank(a.relation) + (a.startDate ? 2 : 0)) ||

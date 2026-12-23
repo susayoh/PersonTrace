@@ -13,6 +13,8 @@ import type {
   WebMentionCategory,
   WebMentionItem,
 } from '../types/persontrace';
+import { isCorroboratedProfile } from './evidenceSynthesis';
+import type { UsernamePivotHit } from '../types/persontrace';
 
 /**
  * Extracts clean hostname from a URL string.
@@ -640,6 +642,7 @@ export function buildPersonDossierMarkdown(
     likelyIdentity: string;
     confidenceLevel: string;
     summary: string;
+    synthesisReport?: import('../types/persontrace').SynthesisReport;
     queriesExecuted: string[];
     suggestedQueries: string[];
     photoAppearance?: PhotoAppearanceAnalysis;
@@ -667,6 +670,9 @@ export function buildPersonDossierMarkdown(
         status: string;
         createdAt?: string;
         displayName?: string;
+        derivedFromName?: boolean;
+        corroborated?: boolean;
+        expansionDepth?: number;
       }>;
       email?: {
         email: string;
@@ -686,6 +692,8 @@ export function buildPersonDossierMarkdown(
         rdapRegistrar?: string;
         rdapExpiresAt?: string;
       };
+      organizations?: Array<{name:string;relationLabel:string;startDate?:string;sourceUrl:string}>;
+      identityGraph?: {links:Array<{verified:boolean;fromUrl:string;toUrl:string;kind:string}>};
       timelineEvents: Array<{
         date: string;
         category: string;
@@ -758,7 +766,17 @@ export function buildPersonDossierMarkdown(
       ? `**Selected Candidate:** ${selectedCandidate.label} (${selectedCandidate.confidence}% confidence)`
       : `**Likely Identity / Context:** ${bundle.likelyIdentity} (${bundle.confidenceLevel})`,
     '',
-    selectedCandidate?.summary || bundle.summary,
+    bundle.synthesisReport
+      ? [
+          bundle.synthesisReport.headline,
+          '',
+          ...bundle.synthesisReport.findings.map((f) => `- **${f.strength}:** ${f.text}${f.citations.length ? ` (${f.citations.map((c) => c.url).join('; ')})` : ''}`),
+          ...(bundle.synthesisReport.contradictions.length ? ['', '**Ambiguity:**', ...bundle.synthesisReport.contradictions.map((c) => `- ${c}`)] : []),
+          ...(bundle.synthesisReport.unknowns.length ? ['', '**Unknowns:**', ...bundle.synthesisReport.unknowns.map((u) => `- ${u}`)] : []),
+          '',
+          `**Coverage:** ${bundle.synthesisReport.coverage.note}`,
+        ].join('\n')
+      : selectedCandidate?.summary || bundle.summary,
     ''
   );
   if (selectedCandidate && selectedCandidate.signals.length > 0) {
@@ -776,12 +794,19 @@ export function buildPersonDossierMarkdown(
   }
   if (bundle.pivots) {
     const foundUsers = bundle.pivots.usernames.filter((u) => u.status === 'found');
+    const corroboratedUsers = foundUsers.filter((u) => isCorroboratedProfile(u as UsernamePivotHit));
+    const leadUsers = foundUsers.filter((u) => !isCorroboratedProfile(u as UsernamePivotHit));
     if (foundUsers.length > 0 || bundle.pivots.email || bundle.pivots.domain) {
-      lines.push('## Verified Identifier Pivots');
-      for (const u of foundUsers) {
+      lines.push('## Corroborated Identifier Pivots');
+      if (!corroboratedUsers.length) lines.push('_None corroborated._');
+      for (const u of corroboratedUsers) {
         lines.push(
           `- **${u.platform}** (@${u.handle}): ${u.url}${u.createdAt ? ` · Created ${u.createdAt.slice(0, 10)}` : ''}${u.displayName ? ` · ${u.displayName}` : ''}`
         );
+      }
+      if (leadUsers.length) {
+        lines.push('', '## Uncorroborated Handle Leads (existence only, not identity evidence)');
+        for (const u of leadUsers) lines.push(`- **${u.platform}** (@${u.handle}): ${u.url}`);
       }
       if (bundle.pivots.email) {
         lines.push(
@@ -793,6 +818,16 @@ export function buildPersonDossierMarkdown(
           `- **Domain (${bundle.pivots.domain.domain}):**${bundle.pivots.domain.rdapCreatedAt ? ` Registered ${bundle.pivots.domain.rdapCreatedAt.slice(0, 10)}` : ''}${bundle.pivots.domain.rdapRegistrar ? ` (${bundle.pivots.domain.rdapRegistrar})` : ''}${bundle.pivots.domain.resolvedIps.length > 0 ? ` · IPs: ${bundle.pivots.domain.resolvedIps.join(', ')}` : ''}`
         );
       }
+      lines.push('');
+    }
+    if (bundle.pivots.organizations?.length) {
+      lines.push('## Organizations');
+      for (const o of bundle.pivots.organizations.filter((o) => !/^owner of\b/i.test(o.name) && !(/^owner of$/i.test(o.relationLabel) && /'s\s|roadster|vehicle/i.test(o.name)) && !/\bholdings?\s+(i{1,3}|iv|v|\d+)\b/i.test(o.name))) lines.push(`- **${o.relationLabel} ${o.name}**${o.startDate ? ` since ${o.startDate.slice(0,10)}` : ''} — ${o.sourceUrl}`);
+      lines.push('');
+    }
+    if (bundle.pivots.identityGraph?.links.length) {
+      lines.push('## Identity Links');
+      for (const l of bundle.pivots.identityGraph.links) lines.push(`- ${l.verified ? '**Verified**' : 'Unverified lead'}: ${l.fromUrl} → ${l.toUrl} (${l.kind})`);
       lines.push('');
     }
     if (bundle.pivots.timelineEvents.length > 0) {
@@ -833,9 +868,9 @@ export function buildPersonDossierMarkdown(
     lines.push('');
   }
   if (selectedCandidate) {
-    lines.push(`## Verified Candidate Sources (${selectedCandidate.sources.length})`);
+    lines.push(`## Candidate Sources (${selectedCandidate.sources.length})`);
     if (selectedCandidate.sources.length === 0) {
-      lines.push('_No verified sources linked to this candidate._');
+      lines.push('_No sources linked to this candidate._');
     } else {
       for (let i = 0; i < selectedCandidate.sources.length; i++) {
         const s = selectedCandidate.sources[i];

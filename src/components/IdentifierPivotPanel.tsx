@@ -17,6 +17,7 @@ import type {
   PivotStatus,
   UsernamePivotHit,
 } from '../types/persontrace';
+import { isCorroboratedProfile } from '../utils/evidenceSynthesis';
 
 interface IdentifierPivotPanelProps {
   pivots: PivotBundle;
@@ -121,7 +122,7 @@ const UsernamePivotCard: React.FC<{ hit: UsernamePivotHit }> = ({ hit }) => {
                   : 'Handle derived from name; existence only — not confirmed as this person'
               }
             >
-              {hit.corroborated ? 'derived ✓' : 'derived ?'}
+              {hit.corroborated ? 'name matches' : 'lead only'}
             </span>
           )}
         </span>
@@ -396,7 +397,7 @@ export const IdentifierPivotPanel: React.FC<IdentifierPivotPanelProps> = ({
           </h3>
           {hasUsernames && (
             <span className="px-2 py-0.5 rounded bg-[#141311] border border-[#2A2824] text-[10px] font-mono text-[#A6A29A]">
-              {foundCount}/{pivots.usernames.length} sites confirmed
+              {foundCount} found / {pivots.usernames.length} checked
             </span>
           )}
         </div>
@@ -410,13 +411,29 @@ export const IdentifierPivotPanel: React.FC<IdentifierPivotPanelProps> = ({
 
       {hasUsernames && (
         <>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {pivots.usernames
-              .filter((hit) => hit.status === 'found')
-              .map((hit) => (
-                <UsernamePivotCard key={`${hit.platform}-${hit.handle}`} hit={hit} />
-              ))}
-          </div>
+          {(() => {
+            const timedOut = pivots.usernames.filter((h) => h.status === 'timeout').length;
+            const completion = Math.round(((pivots.usernames.length - timedOut) / Math.max(1, pivots.usernames.length)) * 100);
+            return timedOut > 0 ? (
+              <div className={`px-3 py-2 rounded border text-[11px] font-mono ${completion < 70 ? 'bg-amber-950/40 border-amber-500/35 text-amber-200' : 'bg-[#141311] border-[#2A2824] text-[#A6A29A]'}`}>
+                Sweep completion {completion}% — {timedOut} check(s) timed out. Missing profiles may exist; absence is not evidence here.
+              </div>
+            ) : null;
+          })()}
+          {(['corroborated','leads'] as const).map((group) => {
+            const hits = pivots.usernames.filter((hit) => hit.status === 'found' && (group === 'corroborated' ? isCorroboratedProfile(hit) : !isCorroboratedProfile(hit)));
+            if (!hits.length) return null;
+            return (
+              <div key={group} className="space-y-2">
+                <div className="text-[11px] font-mono uppercase tracking-wider text-[#A6A29A]">
+                  {group === 'corroborated' ? `Corroborated profiles (${hits.length})` : `Uncorroborated handle leads (${hits.length}) — existence only, not identity evidence`}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {hits.map((hit) => <UsernamePivotCard key={`${hit.platform}-${hit.handle}`} hit={hit} />)}
+                </div>
+              </div>
+            );
+          })}
           {pivots.usernames.some((hit) => hit.status !== 'found') && (
             <details className="text-[11px] font-mono text-[#A6A29A]">
               <summary className="cursor-pointer hover:text-[#ECEAE4]">
