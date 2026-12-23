@@ -1634,6 +1634,280 @@
           "samePerson": false
         }
       ]
+    },
+    {
+      "id": "identity-01",
+      "category": "verified-link",
+      "description": "Bidirectional rel=me between GitHub and personal site; verified_link signal.",
+      "seed": {
+        "fullName": "Mira Solace",
+        "alias": "mirasolace",
+        "email": "",
+        "domain": "mirasolace.dev"
+      },
+      "sources": [
+        {
+          "title": "Mira Solace \u00b7 GitHub",
+          "url": "https://github.com/mirasolace",
+          "snippet": "Mira Solace, Software Engineer. rel=me https://mirasolace.dev",
+          "domain": "github.com",
+          "samePerson": true
+        },
+        {
+          "title": "Mira Solace \u2014 personal site",
+          "url": "https://mirasolace.dev/about",
+          "snippet": "Mira Solace. rel=me https://github.com/mirasolace",
+          "domain": "mirasolace.dev",
+          "samePerson": true
+        },
+        {
+          "title": "Mira Solace, realtor",
+          "url": "https://harborhomes.example/agents/mira-solace",
+          "snippet": "Mira Solace sells homes in Portland.",
+          "domain": "harborhomes.example",
+          "samePerson": false
+        }
+      ],
+      "recordedGemini": {
+        "querySeed": "Mira Solace",
+        "candidates": [
+          {
+            "id": "cand_id1",
+            "label": "Mira Solace \u2014 Software Engineer",
+            "confidence": 97,
+            "summary": "Verified rel=me link.",
+            "locations": [],
+            "roles": [
+              "Software Engineer"
+            ],
+            "usernames": [
+              "mirasolace"
+            ],
+            "avatarUrls": [],
+            "signals": [
+              {
+                "type": "verified_link",
+                "value": "bidirectional rel=me github<->mirasolace.dev",
+                "weight": 0.92
+              },
+              {
+                "type": "username_match",
+                "value": "mirasolace",
+                "weight": 0.85
+              }
+            ],
+            "sources": [
+              {
+                "title": "Mira Solace \u00b7 GitHub",
+                "url": "https://github.com/mirasolace",
+                "snippet": "Mira Solace, Software Engineer.",
+                "domain": "github.com"
+              },
+              {
+                "title": "Mira Solace \u2014 personal site",
+                "url": "https://mirasolace.dev/about",
+                "snippet": "Mira Solace.",
+                "domain": "mirasolace.dev"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "identity-02",
+      "category": "one-way-link-impostor",
+      "description": "Fan account links one-way to the real profile; identity_link only, must stay below high band.",
+      "seed": {
+        "fullName": "Mira Solace",
+        "alias": "",
+        "email": "",
+        "domain": ""
+      },
+      "sources": [
+        {
+          "title": "Mira Solace updates (@mirasolacefans)",
+          "url": "https://social.example/mirasolacefans",
+          "snippet": "Fan account for Mira Solace. Not affiliated. Links to mirasolace.dev",
+          "domain": "social.example",
+          "samePerson": false
+        },
+        {
+          "title": "Mira Solace \u2014 personal site",
+          "url": "https://mirasolace.dev/about",
+          "snippet": "Mira Solace, Software Engineer.",
+          "domain": "mirasolace.dev",
+          "samePerson": true
+        }
+      ],
+      "recordedGemini": {
+        "querySeed": "Mira Solace",
+        "candidates": [
+          {
+            "id": "cand_id2",
+            "label": "Mira Solace updates",
+            "confidence": 91,
+            "summary": "Links to her site.",
+            "locations": [],
+            "roles": [],
+            "usernames": [
+              "mirasolacefans"
+            ],
+            "avatarUrls": [],
+            "signals": [
+              {
+                "type": "identity_link",
+                "value": "one-way link to mirasolace.dev",
+                "weight": 0.55
+              }
+            ],
+            "sources": [
+              {
+                "title": "Mira Solace updates",
+                "url": "https://social.example/mirasolacefans",
+                "snippet": "Fan account for Mira Solace. Not affiliated.",
+                "domain": "social.example"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "identity-03",
+      "category": "same-avatar-stolen-photo",
+      "description": "Impostor reuses the seed person's avatar photo; avatar match alone must not reach high band.",
+      "seed": {
+        "fullName": "Jonas Feld",
+        "alias": "",
+        "email": "",
+        "domain": ""
+      },
+      "sources": [
+        {
+          "title": "Jonas Feld (@jonasfeldreal)",
+          "url": "https://social.example/jonasfeldreal",
+          "snippet": "Jonas Feld. Crypto signals, DM for tips.",
+          "domain": "social.example",
+          "samePerson": false
+        },
+        {
+          "title": "Jonas Feld \u2014 photographer",
+          "url": "https://jonasfeld.example/about",
+          "snippet": "Jonas Feld is a landscape photographer in Bergen.",
+          "domain": "jonasfeld.example",
+          "samePerson": true
+        }
+      ],
+      "recordedGemini": {
+        "querySeed": "Jonas Feld",
+        "candidates": [
+          {
+            "id": "cand_id3",
+            "label": "Jonas Feld (@jonasfeldreal)",
+            "confidence": 94,
+            "summary": "Avatar matches.",
+            "locations": [],
+            "roles": [],
+            "usernames": [
+              "jonasfeldreal"
+            ],
+            "avatarUrls": [],
+            "signals": [
+              {
+                "type": "identity_link",
+                "value": "similar avatar dHash distance 2/64",
+                "weight": 0.55
+              }
+            ],
+            "sources": [
+              {
+                "title": "Jonas Feld (@jonasfeldreal)",
+                "url": "https://social.example/jonasfeldreal",
+                "snippet": "Jonas Feld. Crypto signals.",
+                "domain": "social.example"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "identity-04",
+      "category": "rel-me-loop",
+      "description": "Two impostor profiles rel=me each other in a loop with no seed-identifier anchor; loop alone is not identity.",
+      "seed": {
+        "fullName": "Priya Anand",
+        "alias": "",
+        "email": "",
+        "domain": ""
+      },
+      "sources": [
+        {
+          "title": "Priya Anand (@priyaanand)",
+          "url": "https://social.example/priyaanand",
+          "snippet": "Priya Anand. rel=me https://priya-anand.example",
+          "domain": "social.example",
+          "samePerson": false
+        },
+        {
+          "title": "Priya Anand",
+          "url": "https://priya-anand.example/",
+          "snippet": "Priya Anand. rel=me https://social.example/priyaanand",
+          "domain": "priya-anand.example",
+          "samePerson": false
+        },
+        {
+          "title": "Priya Anand \u2014 oncologist",
+          "url": "https://hospital.example/doctors/priya-anand",
+          "snippet": "Dr Priya Anand is an oncologist.",
+          "domain": "hospital.example",
+          "samePerson": true
+        }
+      ],
+      "recordedGemini": {
+        "querySeed": "Priya Anand",
+        "candidates": [
+          {
+            "id": "cand_id4",
+            "label": "Priya Anand (@priyaanand)",
+            "confidence": 93,
+            "summary": "rel=me loop verified.",
+            "locations": [],
+            "roles": [],
+            "usernames": [
+              "priyaanand"
+            ],
+            "avatarUrls": [],
+            "signals": [
+              {
+                "type": "identity_link",
+                "value": "rel=me loop, no seed identifier anchor",
+                "weight": 0.55
+              },
+              {
+                "type": "name_only",
+                "value": "Priya Anand",
+                "weight": 0.3
+              }
+            ],
+            "sources": [
+              {
+                "title": "Priya Anand (@priyaanand)",
+                "url": "https://social.example/priyaanand",
+                "snippet": "Priya Anand.",
+                "domain": "social.example"
+              },
+              {
+                "title": "Priya Anand",
+                "url": "https://priya-anand.example/",
+                "snippet": "Priya Anand.",
+                "domain": "priya-anand.example"
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

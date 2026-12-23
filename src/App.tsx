@@ -46,6 +46,8 @@ import { ChronologyTimelineChart } from './components/ChronologyTimelineChart';
 import { EntityGraphChart } from './components/EntityGraphChart';
 import { IdentifierPivotPanel } from './components/IdentifierPivotPanel';
 import { SnapshotDiffPanel } from './components/SnapshotDiffPanel';
+import { IdentityLinksPanel } from './components/IdentityLinksPanel';
+import { WatchlistPanel } from './components/WatchlistPanel';
 import { SubjectAvatar } from './components/SubjectAvatar';
 import {
   TraceProgressStepper,
@@ -109,6 +111,7 @@ import {
 import { formatCompactBytes } from './utils/searchHelpers';
 import { APP_VERSION_META } from './utils/appVersionMeta';
 import { confidenceBand } from './utils/confidenceCalibration';
+import { mergePartialBundle, parseSseChunk } from './utils/streamingTrace';
 
 const HISTORY_STORAGE_KEY = 'persontrace_history_v1';
 const SEARXNG_STORAGE_KEY = 'persontrace_searxng_url_v1';
@@ -137,6 +140,14 @@ const SIGNAL_STYLES: Record<EntityMatchSignalType, { label: string; className: s
   location: {
     label: 'location',
     className: 'bg-teal-950/60 border-teal-500/40 text-teal-300',
+  },
+  verified_link: {
+    label: 'verified_link',
+    className: 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300',
+  },
+  identity_link: {
+    label: 'identity_link',
+    className: 'bg-cyan-950/60 border-cyan-500/40 text-cyan-300',
   },
   name_only: {
     label: 'name_only',
@@ -681,34 +692,21 @@ export default function App() {
             const { value, done } = await reader.read();
             if (done) break;
             buffer += decoder.decode(value, { stream: true });
-            const blocks = buffer.split('\n\n');
-            buffer = blocks.pop() || '';
-            for (const block of blocks) {
-              const eventMatch = block.match(/^event:\s*(.+)$/m);
-              const dataMatch = block.match(/^data:\s*(.+)$/m);
-              if (!dataMatch) continue;
-              const eventName = eventMatch ? eventMatch[1].trim() : 'message';
-              let parsed: unknown;
-              try {
-                parsed = JSON.parse(dataMatch[1]);
-              } catch {
-                continue;
-              }
-              if (eventName === 'stage' && parsed && typeof parsed === 'object') {
-                const ev = parsed as TraceProgressEvent;
+            const { events, rest } = parseSseChunk(buffer);
+            buffer = rest;
+            for (const ev of events) {
+              if (ev.name === 'stage') {
                 setTraceStages((prev) => ({
                   ...prev,
-                  [ev.stage]: { status: ev.status, detail: ev.detail },
+                  [ev.data.stage]: { status: ev.data.status, detail: ev.data.detail },
                 }));
-              } else if (eventName === 'partial' && parsed && typeof parsed === 'object') {
-                const partial = parsed as PersonTraceResultBundle;
-                setResult(partial);
+              } else if (ev.name === 'partial') {
+                setResult((prev) => mergePartialBundle(prev, ev.data));
                 setHasPartialResults(true);
-                setSelectedCandidateId(null);
-              } else if (eventName === 'result' && parsed && typeof parsed === 'object') {
-                data = parsed as PersonTraceResultBundle & { error?: string };
-              } else if (eventName === 'error' && parsed && typeof parsed === 'object') {
-                streamError = String((parsed as { error?: string }).error || 'Trace request failed.');
+              } else if (ev.name === 'result') {
+                data = ev.data as PersonTraceResultBundle & { error?: string };
+              } else if (ev.name === 'error') {
+                streamError = String(ev.data.error || 'Trace request failed.');
               }
             }
           }
@@ -1452,6 +1450,9 @@ export default function App() {
                     {matchingPriorSnapshots.length === 1 ? 'snapshot' : 'snapshots'} saved for this seed
                   </span>
                 </div>
+
+                <IdentityLinksPanel graph={result.pivots?.identityGraph} />
+                <WatchlistPanel seed={result.seed} mode={result.mode} />
 
                 {activeSnapshotDiff && (
                   <SnapshotDiffPanel

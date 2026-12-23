@@ -10,6 +10,7 @@ Person Trace is intended for **open-source research and educational use only**. 
 
 - **Seed Research Form**: Full Name, Alias/Username, Email, Domain, and optional Profile Photo upload with client-side 64-bit `dHash` calculation.
 - **Search & Grounding Pipeline**: Express 4 backend orchestrating SearXNG, SerpApi / Serper / Google Lens reverse-image hooks, and `gemini-3.5-flash-lite` with Google Search grounding.
+- **Coverage Sweep**: bundled ~75-site username-presence dataset (`server/search/usernameSites.ts`, fixed public hosts only, no login) plus keyless name APIs (Wikidata, Wikipedia, OpenAlex, Semantic Scholar, ORCID, Internet Archive) and certificate-transparency subdomain lookup (crt.sh). Name-only seeds derive a probable handle and sweep it; derived hits only become identity evidence when the profile itself names the person. Blocked/rate-limited sites report `unknown`, never a guess.
 - **Two-Tier Caching**: In-memory / IndexedDB 64-bit `dHash` Hamming-distance lookup paired with persistent disk cache JSON (`data/seed-cache.json` + `data/runtime-cache.json`).
 - **Dossier Export Engine**: Export structured subject dossiers as **PDF** (`jsPDF`) or **ZIP** (`JSZip` containing `dossier.md`, `dossier.json`, `dossier.pdf`, and uploaded photo when present).
 

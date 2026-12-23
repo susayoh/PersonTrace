@@ -94,7 +94,7 @@ test('pivotUsername handles found, not_found, error, and timeout gracefully', as
     now: new Date('2026-01-15T00:00:00.000Z'),
   });
 
-  assert.equal(hits.length, 5);
+  assert.ok(hits.length >= 70, `expected rich probes + site sweep, got ${hits.length}`);
   const byPlatform = new Map(hits.map((h) => [h.platform, h]));
 
   const gh = byPlatform.get('GitHub')!;

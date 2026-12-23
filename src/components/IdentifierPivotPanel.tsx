@@ -42,6 +42,10 @@ const STATUS_STYLE: Record<PivotStatus, { label: string; className: string }> = 
     label: 'error',
     className: 'bg-rose-950/50 border-rose-500/40 text-rose-300',
   },
+  unknown: {
+    label: 'unknown',
+    className: 'bg-[#1A1917] border-[#3E3B36] text-[#A6A29A]',
+  },
 };
 
 function isSafeHttpUrl(urlStr?: string): boolean {
@@ -98,10 +102,28 @@ const UsernamePivotCard: React.FC<{ hit: UsernamePivotHit }> = ({ hit }) => {
             </div>
           </div>
         </div>
-        <span
-          className={`px-1.5 py-0.5 rounded border text-[9px] font-mono uppercase shrink-0 ${status.className}`}
-        >
-          {status.label}
+        <span className="flex flex-col items-end gap-1 shrink-0">
+          <span
+            className={`px-1.5 py-0.5 rounded border text-[9px] font-mono uppercase ${status.className}`}
+          >
+            {status.label}
+          </span>
+          {hit.derivedFromName && (
+            <span
+              className={`px-1.5 py-0.5 rounded border text-[9px] font-mono uppercase ${
+                hit.corroborated
+                  ? 'bg-sky-950/60 border-sky-500/40 text-sky-300'
+                  : 'bg-[#141311] border-[#3E3B36] text-[#A6A29A]'
+              }`}
+              title={
+                hit.corroborated
+                  ? 'Handle derived from name; profile itself names this person'
+                  : 'Handle derived from name; existence only — not confirmed as this person'
+              }
+            >
+              {hit.corroborated ? 'derived ✓' : 'derived ?'}
+            </span>
+          )}
         </span>
       </div>
 
@@ -374,7 +396,7 @@ export const IdentifierPivotPanel: React.FC<IdentifierPivotPanelProps> = ({
           </h3>
           {hasUsernames && (
             <span className="px-2 py-0.5 rounded bg-[#141311] border border-[#2A2824] text-[10px] font-mono text-[#A6A29A]">
-              {foundCount}/{pivots.usernames.length} handles confirmed
+              {foundCount}/{pivots.usernames.length} sites confirmed
             </span>
           )}
         </div>
@@ -387,14 +409,39 @@ export const IdentifierPivotPanel: React.FC<IdentifierPivotPanelProps> = ({
       </div>
 
       {hasUsernames && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-          {pivots.usernames.map((hit) => (
-            <UsernamePivotCard
-              key={`${hit.platform}-${hit.handle}`}
-              hit={hit}
-            />
-          ))}
-        </div>
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {pivots.usernames
+              .filter((hit) => hit.status === 'found')
+              .map((hit) => (
+                <UsernamePivotCard key={`${hit.platform}-${hit.handle}`} hit={hit} />
+              ))}
+          </div>
+          {pivots.usernames.some((hit) => hit.status !== 'found') && (
+            <details className="text-[11px] font-mono text-[#A6A29A]">
+              <summary className="cursor-pointer hover:text-[#ECEAE4]">
+                {pivots.usernames.filter((h) => h.status === 'not_found').length} not found ·{' '}
+                {pivots.usernames.filter((h) => h.status === 'unknown').length} unknown
+                (blocked/rate-limited) ·{' '}
+                {pivots.usernames.filter((h) => h.status === 'timeout' || h.status === 'error').length}{' '}
+                timed out — across {pivots.usernames.length} sites checked
+              </summary>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {pivots.usernames
+                  .filter((hit) => hit.status !== 'found')
+                  .map((hit) => (
+                    <span
+                      key={`${hit.platform}-${hit.handle}`}
+                      className="px-1.5 py-0.5 rounded bg-[#141311] border border-[#2A2824]"
+                      title={hit.status}
+                    >
+                      {hit.platform}: {hit.status}
+                    </span>
+                  ))}
+              </div>
+            </details>
+          )}
+        </>
       )}
 
       {(hasEmail || hasDomain) && (
