@@ -47,6 +47,7 @@ import { EntityGraphChart } from './components/EntityGraphChart';
 import { IdentifierPivotPanel } from './components/IdentifierPivotPanel';
 import { SnapshotDiffPanel } from './components/SnapshotDiffPanel';
 import { IdentityLinksPanel } from './components/IdentityLinksPanel';
+import { PhotoAppearancePanel } from './components/PhotoAppearancePanel';
 import { WatchlistPanel } from './components/WatchlistPanel';
 import { SubjectAvatar } from './components/SubjectAvatar';
 import {
@@ -148,6 +149,10 @@ const SIGNAL_STYLES: Record<EntityMatchSignalType, { label: string; className: s
   identity_link: {
     label: 'identity_link',
     className: 'bg-cyan-950/60 border-cyan-500/40 text-cyan-300',
+  },
+  appearance_match: {
+    label: 'appearance_match',
+    className: 'bg-amber-950/60 border-amber-500/40 text-amber-300',
   },
   name_only: {
     label: 'name_only',
@@ -1452,6 +1457,10 @@ export default function App() {
                 </div>
 
                 <IdentityLinksPanel graph={result.pivots?.identityGraph} />
+                <PhotoAppearancePanel
+                  analysis={result.photoAppearance}
+                  seedPhotoUrl={result.seed.profilePhotoDataUrl}
+                />
                 <WatchlistPanel seed={result.seed} mode={result.mode} />
 
                 {activeSnapshotDiff && (

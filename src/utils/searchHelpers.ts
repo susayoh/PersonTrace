@@ -5,6 +5,7 @@ import type {
   DescriptionSubjectCategory,
   GeminiDetectiveReport,
   MatchClassification,
+  PhotoAppearanceAnalysis,
   PlatformCategory,
   SubjectContentAutoTagProfile,
   SubjectContentCategoryBucket,
@@ -587,6 +588,40 @@ export function resolveMatchThumbnail(match?: {
   return '';
 }
 
+
+/**
+ * Plain-text appearance lines shared by Markdown/PDF dossier exports.
+ * Labeling travels with the data: AI-estimated, per-trait confidence,
+ * height/weight as broad ranges or explicit not-estimable.
+ */
+export function formatPhotoAppearanceLines(
+  analysis: PhotoAppearanceAnalysis | undefined
+): string[] {
+  if (!analysis) return [];
+  if (analysis.status === 'no_key') {
+    return ['Appearance analysis not run (no Gemini API key configured).'];
+  }
+  if (analysis.status !== 'ok') {
+    return [`Appearance analysis unavailable (${analysis.status}).`];
+  }
+  const lines = analysis.traits.map(
+    (t) => `${t.label}: ${t.value} (~${t.confidence}% est. confidence, estimated from photo)`
+  );
+  const size = (label: string, est: PhotoAppearanceAnalysis['heightEstimate']) =>
+    est.status === 'range'
+      ? `${label}: ~${est.min}-${est.max} ${est.unit} broad range (~${est.confidence}% est., not a measurement)`
+      : `${label}: not estimable from this photo`;
+  lines.push(size('Height', analysis.heightEstimate));
+  lines.push(size('Weight', analysis.weightEstimate));
+  for (const check of analysis.crossChecks) {
+    lines.push(
+      `Cross-check ${check.trait}: photo "${check.photoValue}" vs ${check.source} "${check.referenceValue}" — ${check.verdict} (weak signal). ${check.note}`
+    );
+  }
+  lines.push(analysis.disclaimer);
+  return lines;
+}
+
 /**
  * Builds a clean Markdown dossier string from a Person Trace result bundle.
  */
@@ -607,6 +642,7 @@ export function buildPersonDossierMarkdown(
     summary: string;
     queriesExecuted: string[];
     suggestedQueries: string[];
+    photoAppearance?: PhotoAppearanceAnalysis;
     dHashStatus: {
       hasPhoto: boolean;
       dHashHex: string | null;
@@ -730,6 +766,12 @@ export function buildPersonDossierMarkdown(
     for (const sig of selectedCandidate.signals) {
       lines.push(`- **${sig.type}** (weight ${sig.weight.toFixed(2)}): ${sig.value}`);
     }
+    lines.push('');
+  }
+  const appearanceLines = formatPhotoAppearanceLines(bundle.photoAppearance);
+  if (appearanceLines.length > 0) {
+    lines.push('## Photo Appearance (AI-estimated, may be wrong)');
+    for (const line of appearanceLines) lines.push(`- ${line}`);
     lines.push('');
   }
   if (bundle.pivots) {

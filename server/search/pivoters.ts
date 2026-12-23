@@ -15,6 +15,7 @@ import {
   lookupCertificateTransparency,
   sweepUsernameSites,
 } from './coverage';
+import { finalizeTimelineEvents } from './timelineData';
 
 const DEFAULT_FETCH_TIMEOUT_MS = 4500;
 const DEFAULT_DNS_TIMEOUT_MS = 4000;
@@ -1197,7 +1198,10 @@ export function extractTimelineEvents(
       url: string;
       domain?: string;
       publishedDate?: string;
+      engine?: string;
     }>;
+    /** Structured events from Wikidata/Wayback enrichment. */
+    extraEvents?: Array<Omit<TimelineEvent, 'id'>>;
   } = {}
 ): TimelineEvent[] {
   const maxYear = options.currentYear ?? new Date().getFullYear();
@@ -1224,7 +1228,7 @@ export function extractTimelineEvents(
   const pushEvent = (event: Omit<TimelineEvent, 'id'>) => {
     if (!isSafeHttpUrl(event.sourceUrl)) return;
     const year = Number(event.date.slice(0, 4));
-    if (!Number.isFinite(year) || year < 1990 || year > maxYear) return;
+    if (!Number.isFinite(year) || year < 1900 || year > maxYear) return;
     const normUrl = event.sourceUrl.trim().toLowerCase().replace(/\/+$/, '');
     const dedupKey = `${event.date}|${normUrl}`;
     if (seenKeys.has(dedupKey)) return;
@@ -1250,6 +1254,8 @@ export function extractTimelineEvents(
       sourceUrl: hit.url,
       candidateId: linked?.candidateId,
       confidence: linked?.confidence ?? 90,
+      importance: 68,
+      source: hit.platform,
     });
   }
 
@@ -1268,6 +1274,8 @@ export function extractTimelineEvents(
         sourceUrl: url,
         candidateId: linked?.candidateId,
         confidence: linked?.confidence ?? 92,
+        importance: 74,
+        source: 'RDAP',
       });
     }
   }
@@ -1285,6 +1293,8 @@ export function extractTimelineEvents(
         label: `First Wayback archive: ${pivots.domain.domain}`,
         sourceUrl: wbUrl,
         confidence: 88,
+        importance: 58,
+        source: 'Wayback CDX',
       });
     }
   }
@@ -1299,6 +1309,8 @@ export function extractTimelineEvents(
         label: `First TLS certificate in CT logs: ${pivots.domain.domain}`,
         sourceUrl: `https://crt.sh/?q=${encodeURIComponent(`%.${pivots.domain.domain}`)}`,
         confidence: 85,
+        importance: 52,
+        source: 'crt.sh',
       });
     }
   }
@@ -1318,6 +1330,8 @@ export function extractTimelineEvents(
       label: cleanText(src.title, 96) || src.domain || src.url,
       sourceUrl: src.url,
       confidence: 70,
+      importance: 45,
+      source: src.engine || src.domain || 'Search provider',
     });
   }
 
@@ -1340,6 +1354,8 @@ export function extractTimelineEvents(
           sourceUrl: src.url,
           candidateId,
           confidence: baseConfidence,
+          importance: 32,
+          source: src.domain || 'Search snippet',
         });
       }
     }
@@ -1352,6 +1368,11 @@ export function extractTimelineEvents(
     collectFromSources(disambiguation.unassignedSources || [], undefined, 45);
   }
 
-  events.sort((a, b) => a.date.localeCompare(b.date));
-  return events;
+  // 5. Structured enrichment events (Wikidata life/career, Wayback first
+  // captures, Wikipedia article creation) — real source dates only.
+  for (const ev of options.extraEvents || []) {
+    pushEvent(ev);
+  }
+
+  return finalizeTimelineEvents(events, 200);
 }

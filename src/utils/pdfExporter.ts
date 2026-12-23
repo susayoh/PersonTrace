@@ -5,7 +5,7 @@ import type {
   PersonTraceResultBundle,
   SnapshotDiff,
 } from '../types/persontrace';
-import { buildPersonDossierMarkdown } from './searchHelpers';
+import { buildPersonDossierMarkdown, formatPhotoAppearanceLines } from './searchHelpers';
 import { normalizeSourceUrlKey } from './caseNotesStore';
 import { classifySourceCategory } from './entityExtractors';
 
@@ -367,6 +367,22 @@ function createPersonTracePdfDoc(
       }
       cursorY += 6;
     }
+  }
+
+  // Photo appearance (AI-estimated; labeling travels with the data)
+  const appearanceLines = formatPhotoAppearanceLines(bundle.photoAppearance);
+  if (appearanceLines.length > 0) {
+    drawSection('Photo Appearance (AI-estimated, may be wrong)');
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(45, 42, 39);
+    for (const line of appearanceLines) {
+      const wrapped: string[] = doc.splitTextToSize(`- ${line}`, maxWidth);
+      ensureSpace(wrapped.length * 12 + 4, 'Photo Appearance');
+      doc.text(wrapped, marginX, cursorY);
+      cursorY += wrapped.length * 12 + 2;
+    }
+    cursorY += 6;
   }
 
   // Verified Identifier Pivots section
