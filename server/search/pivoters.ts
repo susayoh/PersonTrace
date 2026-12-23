@@ -10,6 +10,11 @@ import type {
   TimelineEvent,
   UsernamePivotHit,
 } from '../../src/types/persontrace';
+import {
+  isCorroboratedForName,
+  lookupCertificateTransparency,
+  sweepUsernameSites,
+} from './coverage';
 
 const DEFAULT_FETCH_TIMEOUT_MS = 4500;
 const DEFAULT_DNS_TIMEOUT_MS = 4000;
@@ -82,6 +87,11 @@ export interface PivotRequestOptions {
   dnsImpl?: Partial<DnsResolverLike>;
   timeoutMs?: number;
   now?: Date;
+  /** Set false to skip the bundled ~70-site username sweep (rich probes only). */
+  includeSiteSweep?: boolean;
+  /** Seed name, used to mark derived-handle hits corroborated or not. */
+  seedName?: string;
+  derivedFromName?: boolean;
 }
 
 const DEFAULT_DNS_IMPL: DnsResolverLike = {
@@ -348,6 +358,7 @@ export async function pivotUsername(
         avatarUrl: isSafeHttpUrl(data.avatar_url) ? data.avatar_url : undefined,
         createdAt: toIsoDateOrUndefined(data.created_at),
         publicMetrics: Object.keys(publicMetrics).length > 0 ? publicMetrics : undefined,
+        outboundLinks: isSafeHttpUrl(data.blog) ? [data.blog] : undefined,
         checkedAt,
       };
     } catch (err) {
@@ -507,6 +518,12 @@ export async function pivotUsername(
         bio: cleanText(data.summary, 240),
         avatarUrl: isSafeHttpUrl(data.profile_image) ? data.profile_image : undefined,
         createdAt: toIsoDateOrUndefined(data.joined_at),
+        outboundLinks: [
+          ...(isSafeHttpUrl(data.website_url) ? [data.website_url] : []),
+          ...(typeof data.github_username === 'string' && /^[a-z0-9-]{1,39}$/i.test(data.github_username)
+            ? [`https://github.com/${data.github_username}`]
+            : []),
+        ],
         publicMetrics: Object.keys(publicMetrics).length > 0 ? publicMetrics : undefined,
         checkedAt,
       };
@@ -555,6 +572,7 @@ export async function pivotUsername(
         bio: cleanText(user.bio, 240),
         avatarUrl: isSafeHttpUrl(user.avatar_url) ? user.avatar_url : undefined,
         createdAt: toIsoDateOrUndefined(user.created_at),
+        outboundLinks: isSafeHttpUrl(user.website_url) ? [user.website_url] : undefined,
         checkedAt,
       };
     } catch (err) {
@@ -568,12 +586,22 @@ export async function pivotUsername(
     }
   };
 
+  const sweepTask =
+    options.includeSiteSweep === false
+      ? Promise.resolve([] as UsernamePivotHit[])
+      : sweepUsernameSites(handle, {
+          fetchImpl,
+          timeoutMs: Math.min(timeoutMs, 3500),
+          now: options.now,
+        }).catch(() => [] as UsernamePivotHit[]);
+
   const settled = await Promise.allSettled([
     probeGitHub(),
     probeReddit(),
     probeHackerNews(),
     probeDevTo(),
     probeGitLab(),
+    sweepTask,
   ]);
 
   const fallbackPlatforms = [
@@ -584,9 +612,9 @@ export async function pivotUsername(
     { platform: 'GitLab', url: `https://gitlab.com/${encoded}` },
   ];
 
-  return settled.map((item, idx) =>
+  const richHits = settled.slice(0, 5).map((item, idx) =>
     item.status === 'fulfilled'
-      ? item.value
+      ? (item.value as UsernamePivotHit)
       : {
           platform: fallbackPlatforms[idx].platform,
           handle,
@@ -595,6 +623,32 @@ export async function pivotUsername(
           checkedAt,
         }
   );
+  const sweepHits =
+    settled[5].status === 'fulfilled' ? (settled[5].value as UsernamePivotHit[]) : [];
+
+  const annotate = (hit: UsernamePivotHit): UsernamePivotHit => ({
+    ...hit,
+    derivedFromName: options.derivedFromName || undefined,
+    corroborated:
+      options.derivedFromName && options.seedName
+        ? isCorroboratedForName(hit, options.seedName)
+        : undefined,
+  });
+
+  const statusRank: Record<string, number> = {
+    found: 0,
+    unknown: 1,
+    timeout: 2,
+    error: 3,
+    not_found: 4,
+  };
+  return [...richHits, ...sweepHits]
+    .map(annotate)
+    .sort(
+      (a, b) =>
+        (statusRank[a.status] ?? 5) - (statusRank[b.status] ?? 5) ||
+        a.platform.localeCompare(b.platform)
+    );
 }
 
 /**
@@ -924,14 +978,14 @@ export async function pivotDomain(
     () => undefined
   );
 
-  const [resolvedIps, mxRecords, nsRecords, txtRecords, rdap, wayback] = await Promise.all([
-    ipsTask,
-    mxTask,
-    nsTask,
-    txtTask,
-    rdapTask,
-    waybackTask,
-  ]);
+  const crtTask = lookupCertificateTransparency(domain, {
+    fetchImpl,
+    timeoutMs,
+    now: options.now,
+  }).catch(() => undefined);
+
+  const [resolvedIps, mxRecords, nsRecords, txtRecords, rdap, wayback, crt] =
+    await Promise.all([ipsTask, mxTask, nsTask, txtTask, rdapTask, waybackTask, crtTask]);
 
   return {
     domain,
@@ -944,6 +998,9 @@ export async function pivotDomain(
     rdapExpiresAt: rdap.rdapExpiresAt,
     wayback,
     checkedAt,
+    subdomains: crt?.subdomains,
+    certificateCount: crt?.certificateCount,
+    earliestCertificateDate: crt?.earliestCertificateDate,
   };
 }
 
@@ -960,6 +1017,9 @@ export function pivotBundleToDisambiguationSources(pivots: {
 
   for (const hit of pivots.usernames || []) {
     if (hit.status !== 'found' || !isSafeHttpUrl(hit.url)) continue;
+    // A handle guessed from the name that merely exists somewhere is not
+    // identity evidence. Only corroborated derived hits become sources.
+    if (hit.derivedFromName && !hit.corroborated) continue;
     const metricsSummary = hit.publicMetrics
       ? Object.entries(hit.publicMetrics)
           .map(([k, v]) => `${k}: ${v}`)
@@ -1129,7 +1189,16 @@ export function extractDatesFromSnippet(
 export function extractTimelineEvents(
   pivots: Partial<Pick<PivotBundle, 'usernames' | 'email' | 'domain'>> = {},
   disambiguation?: DisambiguationResult | null,
-  options: { currentYear?: number } = {}
+  options: {
+    currentYear?: number;
+    /** Search hits carrying a real publishedDate from the provider. */
+    datedSources?: Array<{
+      title: string;
+      url: string;
+      domain?: string;
+      publishedDate?: string;
+    }>;
+  } = {}
 ): TimelineEvent[] {
   const maxYear = options.currentYear ?? new Date().getFullYear();
   const events: TimelineEvent[] = [];
@@ -1220,7 +1289,39 @@ export function extractTimelineEvents(
     }
   }
 
-  // 3. Explicit dates in candidate & unassigned source snippets
+  if (pivots.domain?.earliestCertificateDate) {
+    const iso = pivots.domain.earliestCertificateDate.slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+      pushEvent({
+        date: iso,
+        precision: 'day',
+        category: 'domain_registered',
+        label: `First TLS certificate in CT logs: ${pivots.domain.domain}`,
+        sourceUrl: `https://crt.sh/?q=${encodeURIComponent(`%.${pivots.domain.domain}`)}`,
+        confidence: 85,
+      });
+    }
+  }
+
+  // 3. Real publication dates supplied by search providers (never invented)
+  for (const src of options.datedSources || []) {
+    if (!src.publishedDate) continue;
+    const parsed = extractDatesFromSnippet(src.publishedDate, maxYear);
+    const iso = /^\d{4}-\d{2}-\d{2}/.test(src.publishedDate)
+      ? src.publishedDate.slice(0, 10)
+      : parsed[0]?.isoDate;
+    if (!iso) continue;
+    pushEvent({
+      date: iso,
+      precision: parsed[0]?.precision || 'day',
+      category: 'web_mention',
+      label: cleanText(src.title, 96) || src.domain || src.url,
+      sourceUrl: src.url,
+      confidence: 70,
+    });
+  }
+
+  // 4. Explicit dates in candidate & unassigned source snippets
   const collectFromSources = (
     sources: DisambiguatedSource[],
     candidateId?: string,

@@ -324,6 +324,8 @@ export type EntityMatchSignalType =
   | 'employer'
   | 'dhash_avatar'
   | 'domain_match'
+  | 'verified_link'
+  | 'identity_link'
   | 'name_only';
 
 export interface EntityMatchSignal {
@@ -363,7 +365,7 @@ export interface DisambiguationResult {
   disambiguationError?: string;
 }
 
-export type PivotStatus = 'found' | 'not_found' | 'error' | 'timeout';
+export type PivotStatus = 'found' | 'not_found' | 'error' | 'timeout' | 'unknown';
 
 export interface UsernamePivotHit {
   platform: string;
@@ -376,6 +378,21 @@ export interface UsernamePivotHit {
   createdAt?: string;
   publicMetrics?: Record<string, number | string>;
   checkedAt: string;
+  /** Site category from the bundled dataset (developer/social/creator/...). */
+  category?: string;
+  /** True when the handle was derived from the seed name, not supplied. */
+  derivedFromName?: boolean;
+  /**
+   * For derived handles: profile data (display name / bio) actually matches
+   * the seed name. Uncorroborated derived hits are shown as possibilities,
+   * never fed into disambiguation as identity evidence.
+   */
+  corroborated?: boolean;
+  outboundLinks?: string[];
+  avatarDHash?: string;
+  /** Depth in identity expansion (1 = direct sweep, 2 = followed link). */
+  expansionDepth?: 1 | 2;
+  discoveredFrom?: string;
 }
 
 export interface EmailPivotResult {
@@ -409,6 +426,10 @@ export interface DomainPivotResult {
   rdapExpiresAt?: string;
   wayback?: WaybackSummary;
   checkedAt: string;
+  /** Subdomains seen in certificate-transparency logs (crt.sh). */
+  subdomains?: string[];
+  certificateCount?: number;
+  earliestCertificateDate?: string;
 }
 
 export type TimelineEventCategory =
@@ -434,6 +455,72 @@ export interface PivotBundle {
   email?: EmailPivotResult;
   domain?: DomainPivotResult;
   timelineEvents: TimelineEvent[];
+  identityGraph?: IdentityGraph;
+}
+
+export type IdentityLinkKind =
+  | 'rel_me'
+  | 'keybase_proof'
+  | 'bio_link'
+  | 'website_link'
+  | 'avatar_match'
+  | 'profile_link';
+
+export interface IdentityNode {
+  id: string;
+  url: string;
+  platform: string;
+  handle?: string;
+  label: string;
+  depth: 0 | 1 | 2;
+  corroborated: boolean;
+  /** URL of the profile that linked here; absent for seed/depth-1 nodes. */
+  discoveredFrom?: string;
+  avatarUrl?: string;
+  avatarDHash?: string;
+}
+
+export interface IdentityLink {
+  id: string;
+  fromUrl: string;
+  toUrl: string;
+  kind: IdentityLinkKind;
+  /** Bidirectional rel=me, Keybase proof, or reciprocal bio links. */
+  verified: boolean;
+  detail: string;
+  avatarHammingDistance?: number;
+}
+
+export interface IdentityGraph {
+  nodes: IdentityNode[];
+  links: IdentityLink[];
+  expandedFromCount: number;
+  truncated: boolean;
+  budget: { maxDepth: number; maxNodes: number; maxLinks: number; maxElapsedMs: number };
+  checkedAt: string;
+}
+
+export interface WatchlistEntry {
+  id: string;
+  label: string;
+  seed: PersonSeedInput;
+  mode: HybridSearchMode;
+  enabled: boolean;
+  intervalHours: number;
+  createdAt: string;
+  lastRunAt?: string;
+  nextRunAt?: string;
+  lastError?: string;
+}
+
+export interface WatchlistChange {
+  id: string;
+  watchId: string;
+  label: string;
+  detectedAt: string;
+  kind: 'new_profile' | 'removed_profile' | 'bio_change' | 'new_mention' | 'confidence_change' | 'identity_link';
+  detail: string;
+  url?: string;
 }
 
 export interface PersonTraceResultBundle {
@@ -527,6 +614,7 @@ export interface SnapshotDiff {
 export type TraceProgressStageId =
   | 'search'
   | 'pivots'
+  | 'identity'
   | 'disambiguate'
   | 'avatar'
   | 'synthesis';

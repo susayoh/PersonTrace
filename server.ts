@@ -79,6 +79,15 @@ import {
   sanitizeServerErrorMessage,
 } from './server/search/qaEngine';
 import { executeDeepImageOriginPipeline } from './server/search/imageOriginPipeline';
+import { deriveHandlesFromName, lookupNameSources } from './server/search/coverage';
+import {
+  applyIdentityLinkSignals,
+  buildIdentityGraph,
+  identityGraphToPivotHits,
+} from './server/search/identityGraph';
+import { lookupCommonCrawl } from './server/search/commonCrawl';
+import { WatchlistStore, runDueWatchlist } from './server/services/watchlist';
+import type { IdentityGraph, UsernamePivotHit } from './src/types/persontrace';
 import { globalCacheManager } from './server/services/cacheManager';
 import type { CacheImportMode } from './src/types/cache';
 
@@ -100,6 +109,9 @@ const adminAuthService = createAdminPasscodeService({
   hashFilePath: path.join(__dirname, 'data', 'admin-passcode.hash.json'),
 });
 const requireAdmin = createRequireAdmin(adminAuthService, { boundHost: BOUND_HOST });
+const watchlistStore = new WatchlistStore(
+  path.join(__dirname, 'data', 'watchlist.json')
+);
 const searchRateLimiter = createSearchRateLimiter({
   maxRequests: 60,
   windowMs: 10 * 60 * 1000,
@@ -111,6 +123,7 @@ app.use('/api/quick-search', searchRateLimiter);
 app.use('/api/searxng/test', searchRateLimiter);
 app.use('/api/health/providers', searchRateLimiter);
 app.use('/api/upload-temp-image', searchRateLimiter);
+app.use('/api/watchlist', searchRateLimiter);
 
 function hasConfiguredGeminiKey(): boolean {
   const key = process.env.GEMINI_API_KEY;
@@ -150,11 +163,40 @@ function buildSeedQueries(seed: PersonSeedInput): string[] {
   if (domain && fullName) queries.push(`"${fullName}" site:${domain}`);
   else if (domain) queries.push(`site:${domain}`);
 
-  if (fullName && !alias && !domain) {
-    queries.push(`${fullName} github OR linkedin OR portfolio`);
+  if (fullName) {
+    // Platform-targeted queries: these surface profile pages that generic
+    // web search buries under news coverage of famous namesakes.
+    queries.push(
+      `"${fullName}" (site:linkedin.com/in OR site:github.com OR site:x.com OR site:youtube.com/@)`
+    );
+    queries.push(`"${fullName}" profile OR biography OR interview`);
+    const parts = fullName.split(/\s+/).filter(Boolean);
+    if (parts.length > 2) {
+      // Middle-name/initial variants: "John Q Public" also appears as
+      // "John Public" in most indexes.
+      queries.push(`"${parts[0]} ${parts[parts.length - 1]}"`);
+    }
+    if (!alias && !domain) {
+      queries.push(`${fullName} github OR linkedin OR portfolio`);
+    }
   }
 
-  return Array.from(new Set(queries.map((q) => q.trim()).filter(Boolean))).slice(0, 4);
+  return Array.from(new Set(queries.map((q) => q.trim()).filter(Boolean))).slice(0, 6);
+}
+
+/**
+ * Race a provider task against a deadline. A slow source (Render SearXNG
+ * cold start, a hung API) degrades to "no results from that source"
+ * instead of stalling the whole trace — partial results beat no results.
+ */
+function withDeadline<T>(task: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([
+    task.catch(() => fallback),
+    new Promise<T>((resolve) => {
+      const timer = setTimeout(() => resolve(fallback), ms);
+      timer.unref?.();
+    }),
+  ]);
 }
 
 /**
@@ -934,6 +976,58 @@ async function executePersonTracePipeline(
       });
     };
 
+    // Streaming partials: each provider ingests + emits as it lands, so the
+    // UI fills progressively instead of waiting for the slowest source.
+    const traceId = `pt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const createdAtIso = new Date().toISOString();
+    let partialUsernameHits: UsernamePivotHit[] = [];
+    let partialEmail: Awaited<ReturnType<typeof pivotEmail>> | undefined;
+    let partialDomain: Awaited<ReturnType<typeof pivotDomain>> | undefined;
+    let identityGraph: IdentityGraph | undefined;
+    let partialCount = 0;
+    const emitPartial = () => {
+      if (!onPartial || abortSignal?.aborted) return;
+      if (hits.length === 0 && partialUsernameHits.length === 0) return;
+      partialCount++;
+      const timeline = extractTimelineEvents(
+        { usernames: partialUsernameHits, email: partialEmail, domain: partialDomain },
+        { querySeed: primaryQuery, candidates: [], unassignedSources: [] },
+        { datedSources: hits }
+      );
+      onPartial({
+        id: traceId,
+        createdAt: createdAtIso,
+        mode,
+        seed: { ...seed, profilePhotoDHash: dHashHex || undefined },
+        queriesExecuted,
+        summary: `Streaming results… ${hits.length} source(s) so far.`,
+        likelyIdentity: seed.fullName || seed.alias || seed.email || seed.domain || 'Uploaded Profile Subject',
+        confidenceLevel: 'Exploratory',
+        suggestedQueries: queriesExecuted.slice(0, 5),
+        hits: [...hits],
+        visualMatches: [...visualMatches],
+        groundedLinks: groundedLinks.slice(0, 20),
+        pivots: {
+          usernames: [...partialUsernameHits],
+          email: partialEmail,
+          domain: partialDomain,
+          timelineEvents: timeline,
+          identityGraph,
+        },
+        dHashStatus: {
+          hasPhoto, dHashHex,
+          localCacheHit: Boolean(body.localCacheHit),
+          localHammingDistance: typeof body.localHammingDistance === 'number' ? body.localHammingDistance : null,
+          serverCacheHit, serverHammingDistance,
+          serverCacheEntriesTotal: cacheStatusBefore.totalEntries,
+        },
+        enginesUsed: Array.from(enginesUsed),
+        elapsedMs: Date.now() - startedAtMs,
+      });
+    };
+    const tracked = <T,>(task: Promise<T>, ingest: (value: T) => void): Promise<T> =>
+      task.then((value) => { try { ingest(value); } catch { /* partial ingest is best-effort */ } emitPartial(); return value; });
+
     // 2. Run multi-engine web search + optional quick-search in parallel
     const textSearchTask =
       queriesExecuted.length > 0
@@ -951,16 +1045,27 @@ async function executePersonTracePipeline(
           }).catch(() => null)
         : Promise.resolve(null);
 
+    // Expanded queries run in parallel against SearXNG (cheap, no quota);
+    // paid providers (SerpApi/Serper) stay on the primary query only.
+    const quickQueryBudget = mode === 'deep' ? 4 : mode === 'fast' ? 1 : 3;
     const quickSearchTask =
       queriesExecuted.length > 0
-        ? runQuickSearch({
-            query: primaryQuery,
-            tab: 'all',
-            pageno: 1,
-            safeSearchOff,
-            searxngUrl: activeSearxngUrl,
-          }).catch(() => null)
-        : Promise.resolve(null);
+        ? Promise.all(
+            queriesExecuted.slice(0, quickQueryBudget).map((q) =>
+              withDeadline(
+                runQuickSearch({
+                  query: q,
+                  tab: 'all',
+                  pageno: 1,
+                  safeSearchOff,
+                  searxngUrl: activeSearxngUrl,
+                }),
+                mode === 'deep' ? 12000 : 8000,
+                null
+              )
+            )
+          )
+        : Promise.resolve([]);
 
     const imageTask =
       hasPhoto && seed.profilePhotoDataUrl
@@ -984,8 +1089,24 @@ async function executePersonTracePipeline(
           }).catch(() => null)
         : Promise.resolve(null);
 
+    // Name-only seeds used to get NO username pivots at all. Derive the
+    // most probable handle and sweep it; hits are marked derived and only
+    // corroborated ones (profile names the person) become evidence.
+    const derivedHandles = !seed.alias && seed.fullName ? deriveHandlesFromName(seed.fullName) : [];
     const usernamePivotTask = seed.alias
-      ? pivotUsername(seed.alias).catch(() => [])
+      ? withDeadline(pivotUsername(seed.alias, { seedName: seed.fullName || undefined }), 12000, [])
+      : derivedHandles.length > 0
+        ? withDeadline(
+            pivotUsername(derivedHandles[0], {
+              seedName: seed.fullName,
+              derivedFromName: true,
+            }),
+            12000,
+            []
+          )
+        : Promise.resolve([]);
+    const nameSourcesTask = seed.fullName
+      ? withDeadline(lookupNameSources(seed.fullName), 6000, [])
       : Promise.resolve([]);
     const emailPivotTask = seed.email
       ? pivotEmail(seed.email).catch(() => undefined)
@@ -997,25 +1118,143 @@ async function executePersonTracePipeline(
         ? pivotDomain(domainPivotTarget).catch(() => undefined)
         : Promise.resolve(undefined);
 
-    const hasAnyPivotSeed = Boolean(seed.alias || seed.email || (domainPivotTarget && normalizeDomain(domainPivotTarget)));
+    const hasAnyPivotSeed = Boolean(
+      seed.alias || derivedHandles.length > 0 || seed.email ||
+        (domainPivotTarget && normalizeDomain(domainPivotTarget))
+    );
     if (hasAnyPivotSeed) {
-      emit('pivots', 'active', 'Checking GitHub, Reddit, HN, RDAP, Wayback & OpenPGP…');
+      emit(
+        'pivots',
+        'active',
+        derivedHandles.length > 0
+          ? `Sweeping ~75 sites for derived handle @${derivedHandles[0]} + name APIs…`
+          : 'Sweeping ~75 sites for handle + RDAP, Wayback, CT logs & OpenPGP…'
+      );
     }
+
+    const commonCrawlTask = withDeadline(
+      lookupCommonCrawl(seed).catch(() => []),
+      8000,
+      [] as Awaited<ReturnType<typeof lookupCommonCrawl>>
+    );
+    // Identity expansion starts as soon as the username sweep lands; it does
+    // not wait for web search. Fast mode skips network expansion.
+    const identityTask = usernamePivotTask.then(async (sweepHits) => {
+      if (mode === 'fast') return undefined;
+      emit('identity', 'active', 'Following profile links (depth 2) & verifying identity links…');
+      const graph = await withDeadline(
+        buildIdentityGraph(seed, sweepHits, {
+          maxElapsedMs: mode === 'deep' ? 14000 : 9000,
+        }).catch(() => undefined),
+        mode === 'deep' ? 16000 : 11000,
+        undefined
+      );
+      if (graph) {
+        identityGraph = graph;
+        enginesUsed.add('Identity Link Expansion');
+        const depth2 = identityGraphToPivotHits(graph);
+        partialUsernameHits = [...partialUsernameHits, ...depth2];
+        for (const h of depth2) {
+          pushHit({
+            title: h.displayName || `${h.platform} @${h.handle}`,
+            url: h.url,
+            engine: 'Identity Expansion',
+            snippet: h.corroborated
+              ? `Verified identity link discovered from ${h.discoveredFrom || 'corroborated profile'}.`
+              : `Linked from ${h.discoveredFrom || 'corroborated profile'} (unverified).`,
+            thumbnail: h.avatarUrl,
+          });
+        }
+        emit('identity', 'done', `${graph.nodes.length} identity nodes · ${graph.links.filter((l) => l.verified).length} verified link(s)`);
+      } else {
+        emit('identity', 'skipped', 'Identity expansion unavailable');
+      }
+      emitPartial();
+      return graph;
+    });
+
+    const ingestPivotSources = () => {
+      const sources = pivotBundleToDisambiguationSources({
+        usernames: partialUsernameHits,
+        email: partialEmail,
+        domain: partialDomain,
+      });
+      for (const ps of sources) {
+        pushHit({ title: ps.title, url: ps.url, domain: ps.domain, engine: 'Identifier Pivoter', snippet: ps.snippet });
+      }
+    };
 
     const [
       textOutcome,
-      quickOutcome,
+      quickOutcomes,
       imageOutcome,
       usernamePivotHits,
       emailPivotResult,
       domainPivotResult,
+      nameSourceHits,
     ] = await Promise.all([
-      textSearchTask,
-      quickSearchTask,
-      imageTask,
-      usernamePivotTask,
-      emailPivotTask,
-      domainPivotTask,
+      tracked(
+        withDeadline(textSearchTask, mode === 'deep' ? 20000 : mode === 'fast' ? 7000 : 10000, null),
+        (outcome) => {
+          if (!outcome) return;
+          if (activeSerpKey) enginesUsed.add('SerpApi');
+          if (activeSerperKey) enginesUsed.add('Serper');
+          if (activeSearxngUrl) enginesUsed.add('SearXNG');
+          if (outcome.serpapiStatus?.providerUsed) enginesUsed.add(String(outcome.serpapiStatus.providerUsed));
+          for (const r of (outcome.results || []).slice(0, 30)) {
+            pushHit({ title: r.title, url: r.url, engine: r.provider || r.source || 'Multi-Engine SERP', snippet: r.snippet || '', publishedDate: r.publishedDate, thumbnail: r.thumbnail });
+          }
+          for (const gl of outcome.report?.groundedLinks || []) {
+            if (gl?.uri) {
+              groundedLinks.push(gl);
+              pushHit({ title: gl.title || gl.domain, url: gl.uri, domain: gl.domain, engine: 'Gemini Grounding', snippet: 'Grounded web source returned during synthesis.', isGrounded: true });
+            }
+          }
+        }
+      ),
+      tracked(quickSearchTask, (outcomes) => {
+        for (const quickOutcome of outcomes) {
+          if (!quickOutcome || !Array.isArray(quickOutcome.results)) continue;
+          enginesUsed.add(activeSearxngUrl ? 'SearXNG' : 'Public Web');
+          for (const r of quickOutcome.results.slice(0, 12)) {
+            pushHit({ title: r.title, url: r.url, engine: r.engines?.[0] || 'SearXNG', snippet: r.snippet || '', publishedDate: r.publishedDate, thumbnail: r.thumbnail || undefined });
+          }
+        }
+      }),
+      tracked(withDeadline(imageTask, 18000, null), (outcome) => {
+        if (!outcome) return;
+        enginesUsed.add('Image dHash / Visual Lookup');
+        visualMatches = Array.isArray(outcome.matches) ? outcome.matches : [];
+        for (const m of visualMatches.slice(0, 12)) {
+          pushHit({ title: m.title, url: m.url, domain: m.domain, platform: m.platform, engine: m.sourceEngine || 'Visual Match', snippet: m.snippet || `Visual match (${m.similarityScore ?? 85}% similarity).`, publishedDate: m.publishedDate, thumbnail: m.thumbnail, similarityScore: m.similarityScore });
+        }
+      }),
+      tracked(usernamePivotTask, (sweepHits) => {
+        partialUsernameHits = [...sweepHits, ...partialUsernameHits.filter((h) => h.expansionDepth === 2)];
+        if (sweepHits.length > 0) enginesUsed.add('Identifier Pivoters (OSINT)');
+        ingestPivotSources();
+      }),
+      tracked(withDeadline(emailPivotTask, 8000, undefined), (result) => {
+        partialEmail = result;
+        ingestPivotSources();
+      }),
+      tracked(withDeadline(domainPivotTask, 10000, undefined), (result) => {
+        partialDomain = result;
+        ingestPivotSources();
+      }),
+      tracked(nameSourcesTask, (nameHits) => {
+        for (const ns of nameHits) {
+          enginesUsed.add(ns.engine);
+          pushHit({ title: ns.title, url: ns.url, domain: ns.domain, engine: ns.engine, snippet: ns.snippet, publishedDate: ns.publishedDate });
+        }
+      }),
+      tracked(commonCrawlTask, (ccHits) => {
+        for (const h of ccHits) {
+          enginesUsed.add('Common Crawl');
+          pushHit({ title: h.title, url: h.url, domain: h.domain, engine: h.engine, snippet: h.snippet, publishedDate: h.publishedDate });
+        }
+      }),
+      identityTask,
     ]);
 
     emit('search', 'done', 'Multi-engine web search complete');
@@ -1024,70 +1263,8 @@ async function executePersonTracePipeline(
       hasAnyPivotSeed ? 'done' : 'skipped',
       hasAnyPivotSeed ? 'Identifier pivots completed' : 'No alias, email, or domain provided'
     );
-
-    if (quickOutcome && Array.isArray(quickOutcome.results)) {
-      enginesUsed.add(activeSearxngUrl ? 'SearXNG' : 'Public Web');
-      for (const r of quickOutcome.results.slice(0, 12)) {
-        pushHit({
-          title: r.title,
-          url: r.url,
-          engine: r.engines?.[0] || 'SearXNG',
-          snippet: r.snippet || '',
-          publishedDate: r.publishedDate,
-          thumbnail: r.thumbnail || undefined,
-        });
-      }
-    }
-
-    if (textOutcome) {
-      if (activeSerpKey) enginesUsed.add('SerpApi');
-      if (activeSerperKey) enginesUsed.add('Serper');
-      if (activeSearxngUrl) enginesUsed.add('SearXNG');
-      if (textOutcome.serpapiStatus?.providerUsed) {
-        enginesUsed.add(String(textOutcome.serpapiStatus.providerUsed));
-      }
-      for (const r of (textOutcome.results || []).slice(0, 16)) {
-        pushHit({
-          title: r.title,
-          url: r.url,
-          engine: r.provider || r.source || 'Multi-Engine SERP',
-          snippet: r.snippet || '',
-          publishedDate: r.publishedDate,
-          thumbnail: r.thumbnail,
-        });
-      }
-      for (const gl of textOutcome.report?.groundedLinks || []) {
-        if (gl?.uri) {
-          groundedLinks.push(gl);
-          pushHit({
-            title: gl.title || gl.domain,
-            url: gl.uri,
-            domain: gl.domain,
-            engine: 'Gemini Grounding',
-            snippet: 'Grounded web source returned during synthesis.',
-            isGrounded: true,
-          });
-        }
-      }
-    }
-
-    if (imageOutcome) {
-      enginesUsed.add('Image dHash / Visual Lookup');
-      visualMatches = Array.isArray(imageOutcome.matches) ? imageOutcome.matches : [];
-      for (const m of visualMatches.slice(0, 12)) {
-        pushHit({
-          title: m.title,
-          url: m.url,
-          domain: m.domain,
-          platform: m.platform,
-          engine: m.sourceEngine || 'Visual Match',
-          snippet: m.snippet || `Visual match (${m.similarityScore ?? 85}% similarity).`,
-          publishedDate: m.publishedDate,
-          thumbnail: m.thumbnail,
-          similarityScore: m.similarityScore,
-        });
-      }
-    }
+    if (mode === 'fast') emit('identity', 'skipped', 'Skipped in fast mode');
+    void partialCount;
 
     if (abortSignal?.aborted) {
       return { status: 499, aborted: true, error: 'Trace cancelled.' };
@@ -1114,8 +1291,19 @@ async function executePersonTracePipeline(
         });
       }
     }
+    const identitySources: DisambiguatedSource[] = (identityGraph?.nodes || [])
+      .filter((n) => n.depth === 2 && n.corroborated)
+      .map((n) => ({
+        title: n.label,
+        url: n.url,
+        snippet: `Identity-linked profile discovered from ${n.discoveredFrom || 'corroborated profile'}.`,
+        domain: extractDomain(n.url),
+      }));
     const rawSourcesForDisambiguation: DisambiguatedSource[] = [
       ...pivotSources,
+      ...identitySources.filter(
+        (src) => !pivotSources.some((ps) => normalizeMatchUrl(ps.url) === normalizeMatchUrl(src.url))
+      ),
       ...hits
         .filter((h) => !pivotSources.some((ps) => normalizeMatchUrl(ps.url) === normalizeMatchUrl(h.url)))
         .map((h) => ({
@@ -1146,8 +1334,6 @@ async function executePersonTracePipeline(
       return { status: 499, aborted: true, error: 'Trace cancelled.' };
     }
 
-    const traceId = `pt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const createdAtIso = new Date().toISOString();
     let likelyIdentity =
       seed.fullName || seed.alias || seed.email || seed.domain || 'Uploaded Profile Subject';
     let confidenceLevel: 'High' | 'Medium' | 'Exploratory' =
@@ -1173,7 +1359,8 @@ async function executePersonTracePipeline(
         email: emailPivotResult,
         domain: domainPivotResult,
       },
-      { querySeed: primaryQuery, candidates: [], unassignedSources: rawSourcesForDisambiguation }
+      { querySeed: primaryQuery, candidates: [], unassignedSources: rawSourcesForDisambiguation },
+      { datedSources: hits }
     );
     if (onPartial) {
       onPartial({
@@ -1197,10 +1384,11 @@ async function executePersonTracePipeline(
         visualMatches: [...visualMatches],
         groundedLinks: groundedLinks.slice(0, 20),
         pivots: {
-          usernames: usernamePivotHits,
+          usernames: partialUsernameHits,
           email: emailPivotResult,
           domain: domainPivotResult,
           timelineEvents: preliminaryTimeline,
+          identityGraph,
         },
         dHashStatus: {
           hasPhoto,
@@ -1347,11 +1535,16 @@ async function executePersonTracePipeline(
       return resDisamb;
     });
 
-    const [, disambiguation] = await Promise.all([synthesisTask, disambiguationTask]);
+    const [, disambiguation] = await Promise.all([
+      withDeadline(synthesisTask, mode === 'deep' ? 20000 : 9000, undefined),
+      disambiguationTask,
+    ]);
 
     if (abortSignal?.aborted) {
       return { status: 499, aborted: true, error: 'Trace cancelled.' };
     }
+
+    disambiguation.candidates = applyIdentityLinkSignals(disambiguation.candidates, identityGraph);
 
     // Attach resolved avatarUrl & subjectDescription onto matching candidate profiles
     const wikiSourceUrls = new Set(
@@ -1392,17 +1585,19 @@ async function executePersonTracePipeline(
 
     const timelineEvents = extractTimelineEvents(
       {
-        usernames: usernamePivotHits,
+        usernames: partialUsernameHits,
         email: emailPivotResult,
         domain: domainPivotResult,
       },
-      disambiguation
+      disambiguation,
+      { datedSources: hits }
     );
     const pivots: PivotBundle = {
-      usernames: usernamePivotHits,
+      usernames: partialUsernameHits.length > 0 ? partialUsernameHits : usernamePivotHits,
       email: emailPivotResult,
       domain: domainPivotResult,
       timelineEvents,
+      identityGraph,
     };
 
     // 5. Persist lightweight text query summary in two-tier server cache
@@ -1493,6 +1688,10 @@ app.post('/api/search/person-trace/stream', async (req: Request, res: Response) 
     if (clientClosed || abortController.signal.aborted) return;
     res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
   };
+  const heartbeat = setInterval(() => {
+    if (!clientClosed) res.write(': heartbeat\n\n');
+  }, 15000);
+  heartbeat.unref?.();
 
   try {
     const outcome = await executePersonTracePipeline(
@@ -1518,6 +1717,7 @@ app.post('/api/search/person-trace/stream', async (req: Request, res: Response) 
       });
     }
   } finally {
+    clearInterval(heartbeat);
     if (!clientClosed) {
       res.end();
     }
@@ -1576,6 +1776,73 @@ app.post('/api/pivot/domain', async (req: Request, res: Response) => {
     });
   }
 });
+
+// Watchlist monitoring — admin-gated (same posture as cache routes; loopback
+// Electron exception applies via requireAdmin). In-app change feed only.
+app.get('/api/watchlist', requireAdmin, (_req: Request, res: Response) => {
+  res.json({ entries: watchlistStore.list(), changes: watchlistStore.changes() });
+});
+
+app.post('/api/watchlist', requireAdmin, (req: Request, res: Response) => {
+  const body = (req.body || {}) as Record<string, unknown>;
+  const seed = (body.seed || {}) as Record<string, unknown>;
+  if (!seed.fullName && !seed.alias && !seed.email && !seed.domain) {
+    res.status(400).json({ error: 'Provide at least one seed identifier to watch.' });
+    return;
+  }
+  const entry = watchlistStore.add({
+    seed: seed as never,
+    mode: body.mode as never,
+    enabled: body.enabled === true,
+    intervalHours: body.intervalHours,
+  });
+  res.status(201).json({ entry });
+});
+
+app.patch('/api/watchlist/:id', requireAdmin, (req: Request, res: Response) => {
+  const entry = watchlistStore.update(req.params.id, {
+    enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
+    intervalHours: req.body?.intervalHours,
+  });
+  if (!entry) { res.status(404).json({ error: 'Watch entry not found.' }); return; }
+  res.json({ entry });
+});
+
+app.delete('/api/watchlist/:id', requireAdmin, (req: Request, res: Response) => {
+  if (!watchlistStore.remove(req.params.id)) {
+    res.status(404).json({ error: 'Watch entry not found.' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/watchlist/:id/run', requireAdmin, async (req: Request, res: Response) => {
+  const entry = watchlistStore.get(req.params.id);
+  if (!entry) { res.status(404).json({ error: 'Watch entry not found.' }); return; }
+  try {
+    const outcome = await executePersonTracePipeline(req, { seed: entry.seed, mode: entry.mode });
+    if (!outcome.bundle) throw new Error(outcome.error || 'Trace failed.');
+    const changes = watchlistStore.recordRun(entry.id, outcome.bundle);
+    res.json({ entry: watchlistStore.get(entry.id), changes, bundleId: outcome.bundle.id });
+  } catch (err: unknown) {
+    const message = sanitizeServerErrorMessage(err instanceof Error ? err.message : '');
+    watchlistStore.recordError(entry.id, message);
+    res.status(500).json({ error: message });
+  }
+});
+
+// Scheduled watchlist re-runs: check every 15 min, run at most 2 due entries
+// sequentially. Entries are off by default; intervals are clamped >= 1h, so
+// provider quotas see at most a trickle. No client API keys are used.
+const watchlistTimer = setInterval(() => {
+  void runDueWatchlist(watchlistStore, async (entry) => {
+    const fakeReq = { headers: {}, body: {} } as unknown as Request;
+    const outcome = await executePersonTracePipeline(fakeReq, { seed: entry.seed, mode: entry.mode });
+    if (!outcome.bundle) throw new Error(outcome.error || 'Trace failed.');
+    return outcome.bundle;
+  }).catch(() => undefined);
+}, 15 * 60 * 1000);
+watchlistTimer.unref?.();
 
 function resolveProductionDistDir(): string {
   const candidates = [

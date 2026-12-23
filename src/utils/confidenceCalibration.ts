@@ -39,6 +39,8 @@ export interface DeterministicEvidence {
   seedHasIdentifiers: boolean;
   /** Seed supplied only an alias (handle-reuse risk). */
   aliasOnlySeed: boolean;
+  verifiedLinkCount?: number;
+  oneWayLinkCount?: number;
 }
 
 export const DETERMINISTIC_CONFIDENCE_CAP = 88;
@@ -59,10 +61,12 @@ export function calibrateDeterministicConfidence(ev: DeterministicEvidence): num
     Math.min(20, ev.sharedOrgCount * 10) +
     Math.min(12, ev.sharedRoleCount * 6) +
     Math.min(12, ev.recurringHandleCount * 6) +
-    Math.round(Math.max(0, Math.min(1, ev.nameMentionRatio)) * 12) -
+    Math.round(Math.max(0, Math.min(1, ev.nameMentionRatio)) * 12) +
+    Math.min(12, (ev.verifiedLinkCount || 0) * 6) +
+    Math.min(4, (ev.oneWayLinkCount || 0) * 2) -
     Math.min(12, ev.competingNameSources * 3);
 
-  if (ev.strongSeedSources === 0) {
+  if (ev.strongSeedSources === 0 && !(ev.verifiedLinkCount && ev.verifiedLinkCount > 0)) {
     score = Math.min(score, ev.seedHasIdentifiers ? UNMATCHED_IDENTIFIERS_CAP : NO_SEED_LINK_CAP);
   }
   const contextFree =
@@ -91,6 +95,8 @@ export const GEMINI_SIGNAL_CAPS: Record<string, number> = {
   dhash_avatar: 90,
   username_match: 72,
   domain_match: 78,
+  verified_link: 88,
+  identity_link: 58,
   employer: 58,
   location: 52,
   name_only: 38,
@@ -116,7 +122,7 @@ export function calibrateGeminiConfidence(
   if (!Number.isFinite(scaled) || scaled <= 0) return 0;
 
   const types = new Set(signals.map((s) => s.type));
-  const strongCount = ['exact_email', 'dhash_avatar', 'username_match', 'domain_match'].filter(
+  const strongCount = ['exact_email', 'dhash_avatar', 'username_match', 'domain_match', 'verified_link'].filter(
     (t) => types.has(t as EntityMatchSignal['type'])
   ).length;
   // Self-reported scores run hot; shrink them, less when several independent

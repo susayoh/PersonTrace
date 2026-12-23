@@ -42,6 +42,8 @@ const VALID_SIGNAL_TYPES = new Set<EntityMatchSignalType>([
   'employer',
   'dhash_avatar',
   'domain_match',
+  'verified_link',
+  'identity_link',
   'name_only',
 ]);
 
@@ -94,6 +96,8 @@ export const DISAMBIGUATION_RESPONSE_SCHEMA: Schema = {
                     'employer',
                     'dhash_avatar',
                     'domain_match',
+                    'verified_link',
+                    'identity_link',
                     'name_only',
                   ],
                 },

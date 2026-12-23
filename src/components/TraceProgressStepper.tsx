@@ -12,6 +12,7 @@ export type TraceStageMap = Record<TraceProgressStageId, TraceStageState>;
 const STAGE_ORDER: Array<{ id: TraceProgressStageId; label: string }> = [
   { id: 'search', label: 'Web Search' },
   { id: 'pivots', label: 'Identifier Pivots' },
+  { id: 'identity', label: 'Identity Links' },
   { id: 'avatar', label: 'Portrait Lookup' },
   { id: 'synthesis', label: 'Grounded Synthesis' },
   { id: 'disambiguate', label: 'Disambiguation' },
@@ -21,6 +22,7 @@ export function createInitialTraceStages(): TraceStageMap {
   return {
     search: { status: 'active', detail: 'Querying search engines…' },
     pivots: { status: 'pending' },
+    identity: { status: 'pending' },
     avatar: { status: 'pending' },
     synthesis: { status: 'pending' },
     disambiguate: { status: 'pending' },
@@ -74,7 +76,7 @@ export const TraceProgressStepper: React.FC<TraceProgressStepperProps> = ({
         </div>
       </div>
 
-      <ol className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+      <ol className="grid grid-cols-1 sm:grid-cols-6 gap-2">
         {STAGE_ORDER.map(({ id, label }) => {
           const state = stages[id] || { status: 'pending' };
           const isActive = state.status === 'active';
