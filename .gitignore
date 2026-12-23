@@ -11,3 +11,7 @@ release/
 # Runtime caches can contain results about people — never commit them.
 data/*.json
 !data/seed-cache.json
+
+# Generated confidence eval reports
+eval/confidence/latest-report.json
+eval/confidence/latest-report.md

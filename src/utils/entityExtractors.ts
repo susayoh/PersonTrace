@@ -754,17 +754,25 @@ export function extractKeyFactsFromSources(
     const cueRegex = /\b(?:of|at|CEO of|founder of|president of|joined|leads?|leading)\s+([A-Z][A-Za-z0-9&.-]+(?:\s+[A-Z][A-Za-z0-9&.-]+)?)/g;
     let m: RegExpExecArray | null;
     while ((m = cueRegex.exec(text)) !== null) {
-      const candidate = (m[1] || '').trim().replace(/[.,;:!?)]+$/, '');
+      let candidate = (m[1] || '').trim().replace(/[.,;:!?)]+$/, '');
+      // Title+snippet concatenation can duplicate the org word
+      // ("...of Northlab" + "Northlab Scientist..."): collapse repeats.
+      const candParts = candidate.split(/\s+/);
+      if (candParts.length === 2 && candParts[0].toLowerCase() === candParts[1].toLowerCase()) {
+        candidate = candParts[0];
+      }
       const parts = candidate.toLowerCase().split(/\s+/);
       if (candidate.length < 3 || candidate.length > 30) continue;
       if (parts.every((p) => seedTokens.has(p) || GENERIC_ORG_STOPWORDS.has(p))) continue;
       if (seedTokens.has(parts[0])) continue;
       if (parts.some((p) => GENERIC_ORG_STOPWORDS.has(p))) continue;
-      if (!seenOrgs.has(candidate)) {
-        const canonical = Array.from(orgCounts.keys()).find(
-          (k) => k.toLowerCase() === candidate.toLowerCase()
-        );
-        const key = canonical || candidate;
+      // Canonicalize by first token so "Buildwell Construction" and
+      // "Buildwell" count as the same org.
+      const canonical = Array.from(orgCounts.keys()).find(
+        (k) => k.toLowerCase().split(/\s+/)[0] === parts[0]
+      );
+      const key = canonical || candidate;
+      if (!seenOrgs.has(key)) {
         seenOrgs.add(key);
         orgCounts.set(key, (orgCounts.get(key) || 0) + 1);
       }

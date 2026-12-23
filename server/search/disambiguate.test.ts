@@ -275,7 +275,7 @@ test('disambiguateResults returns normalized candidates from valid Gemini JSON',
 
   assert.equal(result.disambiguationMode, 'gemini');
   assert.equal(result.candidates.length, 1);
-  assert.equal(result.candidates[0].confidence, 83); // 92 self-reported -> shrunk
+  assert.equal(result.candidates[0].confidence, 85); // 92 self-reported, two strong signals -> shrunk x0.92
   assert.equal(result.candidates[0].sources.length, 2);
   assert.deepEqual(result.unassignedSources, [SAMPLE_SOURCES[2]]);
 });
