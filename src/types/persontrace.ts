@@ -579,6 +579,15 @@ export interface EntityGraphNode {
   confidence?: number;
   url?: string;
   meta?: string;
+  avatarUrl?: string;
+  /** 0-100 visual importance; drives node size and label priority. */
+  importance?: number;
+  /** Identity verified by a bidirectional/proof link. */
+  verified?: boolean;
+  /** Identity-expansion depth (1 = direct, 2 = followed link). */
+  depth?: number;
+  /** Human-readable provenance, e.g. "Linked from github.com/…". */
+  provenance?: string;
 }
 
 export interface EntityGraphEdge {
@@ -586,6 +595,9 @@ export interface EntityGraphEdge {
   target: string;
   relation: string;
   weight: number;
+  /** Verified identity link (solid) vs unverified lead (dashed). */
+  verified?: boolean;
+  detail?: string;
 }
 
 export interface CaseSnapshot {

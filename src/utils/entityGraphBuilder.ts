@@ -71,7 +71,7 @@ export function buildEntityGraph(
   const hasCandidates = Array.isArray(candidates) && candidates.length > 0;
   const foundUsers = (pivots?.usernames || [])
     .filter((u) => u.status === 'found' && (!u.derivedFromName || u.corroborated))
-    .slice(0, 12);
+    .slice(0, 24);
   const hasEmailPivot = Boolean(pivots?.email);
   const hasDomainPivot = Boolean(pivots?.domain);
   const hasRawSources = Array.isArray(rawSources) && rawSources.length > 0;
@@ -104,17 +104,23 @@ export function buildEntityGraph(
               : Math.max(existing.confidence, node.confidence),
         url: existing.url || safeUrl,
         meta: existing.meta || node.meta,
+        avatarUrl: existing.avatarUrl || sanitizeExternalUrl(node.avatarUrl),
+        importance: Math.max(existing.importance || 0, node.importance || 0) || undefined,
+        verified: existing.verified || node.verified,
+        depth: existing.depth ?? node.depth,
+        provenance: existing.provenance || node.provenance,
       });
       return node.id;
     }
     nodeMap.set(node.id, {
       ...node,
       url: safeUrl,
+      avatarUrl: sanitizeExternalUrl(node.avatarUrl),
     });
     return node.id;
   };
 
-  const upsertEdge = (source: string, target: string, relation: string, weight: number) => {
+  const upsertEdge = (source: string, target: string, relation: string, weight: number, verified?: boolean, detail?: string) => {
     if (!source || !target || source === target) return;
     if (!nodeMap.has(source) || !nodeMap.has(target)) return;
     const key = `${source}|${target}|${relation}`;
@@ -122,6 +128,8 @@ export function buildEntityGraph(
     const existing = edgeMap.get(key);
     if (existing) {
       existing.weight = Math.max(existing.weight, normWeight);
+      existing.verified = existing.verified || verified;
+      existing.detail = existing.detail || detail;
       return;
     }
     edgeMap.set(key, {
@@ -129,6 +137,8 @@ export function buildEntityGraph(
       target,
       relation,
       weight: normWeight,
+      verified,
+      detail,
     });
   };
 
@@ -139,6 +149,7 @@ export function buildEntityGraph(
     type: 'seed',
     confidence: 100,
     meta: 'Query seed',
+    importance: 100,
   });
 
   // Track confirmed pivot username IDs so candidates can link directly to them
@@ -155,6 +166,10 @@ export function buildEntityGraph(
       confidence: 92,
       url: hit.url,
       meta: hit.platform,
+      avatarUrl: hit.avatarUrl,
+      importance: hit.corroborated ? 72 : 60,
+      depth: hit.expansionDepth,
+      provenance: hit.discoveredFrom ? `Linked from ${hit.discoveredFrom}` : undefined,
     });
     upsertEdge(seedId, id, 'username_match', 0.88);
     const list = pivotHandleNodes.get(normHandle) || [];
@@ -216,6 +231,8 @@ export function buildEntityGraph(
       type: 'candidate',
       confidence: conf,
       meta: cand.roles[0] || cand.locations[0] || `${conf}% confidence`,
+      avatarUrl: cand.avatarUrl || cand.avatarUrls?.[0],
+      importance: Math.min(96, 62 + conf * 0.34),
     });
     upsertEdge(seedId, candId, 'candidate_match', Math.max(0.2, conf / 100));
 
@@ -290,7 +307,11 @@ export function buildEntityGraph(
           upsertEdge(candId, uid, 'username_match', weight);
         }
       } else if (sig.type === 'dhash_avatar') {
-        upsertEdge(seedId, candId, 'dhash_avatar', weight);
+        upsertEdge(seedId, candId, 'dhash_avatar', weight, false, val);
+      } else if (sig.type === 'verified_link') {
+        upsertEdge(seedId, candId, 'verified_link', weight, true, val);
+      } else if (sig.type === 'identity_link') {
+        upsertEdge(seedId, candId, 'identity_link', weight, false, val);
       }
     }
 
@@ -392,8 +413,70 @@ export function buildEntityGraph(
     }
   }
 
-  return {
-    nodes: Array.from(nodeMap.values()),
-    edges: Array.from(edgeMap.values()),
-  };
+  // Identity-expansion graph: verified/unverified links with provenance.
+  // This is the richest relationship data we have; it used to be dropped.
+  const identity = pivots?.identityGraph;
+  if (identity) {
+    const verifiedUrls = new Set<string>();
+    for (const link of identity.links) {
+      if (link.verified) { verifiedUrls.add(link.fromUrl); verifiedUrls.add(link.toUrl); }
+    }
+    const idByUrl = new Map<string, string>();
+    for (const node of nodeMap.values()) if (node.url) idByUrl.set(node.url, node.id);
+    for (const inode of identity.nodes) {
+      const safe = sanitizeExternalUrl(inode.url);
+      if (!safe) continue;
+      let id = idByUrl.get(safe);
+      if (!id) {
+        const host = inferSourceDomain(safe);
+        const isProfile = Boolean(inode.handle);
+        id = isProfile
+          ? `user:${inode.platform.trim().toLowerCase()}:${normalizeHandle(inode.handle!)}`
+          : `domain:${host}`;
+        if (!nodeMap.has(id)) {
+          upsertNode({
+            id,
+            label: isProfile ? `@${normalizeHandle(inode.handle!)}` : host,
+            type: isProfile ? 'username' : 'domain',
+            url: safe,
+            meta: inode.platform,
+            avatarUrl: inode.avatarUrl,
+            importance: verifiedUrls.has(inode.url) ? 78 : inode.depth === 2 ? 52 : 62,
+            verified: verifiedUrls.has(inode.url),
+            depth: inode.depth,
+            provenance: inode.discoveredFrom ? `Linked from ${inode.discoveredFrom}` : undefined,
+          });
+        }
+        idByUrl.set(safe, id);
+      } else {
+        const existing = nodeMap.get(id)!;
+        existing.verified = existing.verified || verifiedUrls.has(inode.url);
+        existing.avatarUrl = existing.avatarUrl || sanitizeExternalUrl(inode.avatarUrl);
+        existing.depth = existing.depth ?? inode.depth;
+        existing.provenance = existing.provenance ||
+          (inode.discoveredFrom ? `Linked from ${inode.discoveredFrom}` : undefined);
+        if (verifiedUrls.has(inode.url)) existing.importance = Math.max(existing.importance || 0, 78);
+      }
+    }
+    for (const link of identity.links) {
+      const from = idByUrl.get(sanitizeExternalUrl(link.fromUrl) || '');
+      const to = idByUrl.get(sanitizeExternalUrl(link.toUrl) || '');
+      if (from && to && from !== to) {
+        upsertEdge(from, to, link.kind, link.verified ? 0.95 : 0.55, link.verified, link.detail);
+      }
+    }
+  }
+
+  // Cap at 60 nodes: keep seed/candidates/verified/identities, prune sources.
+  let nodes = Array.from(nodeMap.values());
+  if (nodes.length > 60) {
+    const rank = (n: EntityGraphNode) =>
+      (n.type === 'seed' ? 1000 : n.type === 'candidate' ? 900 : 0) +
+      (n.verified ? 200 : 0) + (n.importance || 0) +
+      (n.type === 'source_domain' ? -100 : 0);
+    nodes = nodes.sort((a, b) => rank(b) - rank(a)).slice(0, 60);
+    const keep = new Set(nodes.map((n) => n.id));
+    return { nodes, edges: Array.from(edgeMap.values()).filter((e) => keep.has(e.source) && keep.has(e.target)) };
+  }
+  return { nodes, edges: Array.from(edgeMap.values()) };
 }
