@@ -9,6 +9,7 @@ import {
   extractBestSerperImageCandidates,
   buildHighResProxyImageUrl,
   proxyAndUpgradeRemoteImage,
+  redactSecretQueryParams,
 } from './serperProvider';
 import { executeMultiEngineDescriptionSerpSearch } from './descriptionSearch';
 import { executeImmediateTier1SerpApiSearch } from './serpApiEngine';
@@ -359,3 +360,19 @@ test('Reverse Video Search auto provider uses Serper Lens and reports hybrid whe
   assert.equal(res.serpapiStatus.yandexMatchesCount, 1);
   assert.equal(res.rankedRawMatches.length, 2);
 });
+
+test('redactSecretQueryParams masks api_key query parameters and exact secret occurrences', () => {
+  const sampleSecret = 'dummy_secret_value_for_redaction_test_1234';
+  const input = `GET https://serpapi.com/search.json?engine=google&api_key=${sampleSecret}&q=test failed: ${sampleSecret}`;
+  const out = redactSecretQueryParams(input, sampleSecret);
+  assert.equal(out.includes(sampleSecret), false);
+  assert.ok(out.includes('api_key=[REDACTED]'));
+  assert.ok(out.includes('failed: [REDACTED]'));
+
+  const encoded = `Error fetching ?foo=1&api_key=other_key_value_999`;
+  assert.equal(
+    redactSecretQueryParams(encoded),
+    'Error fetching ?foo=1&api_key=[REDACTED]'
+  );
+});
+

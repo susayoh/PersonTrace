@@ -18,6 +18,7 @@ import {
   isLowResSerpThumbnail,
   isProviderQuotaOrFailoverError,
   proxyAndUpgradeRemoteImage,
+  redactSecretQueryParams,
   resolveActiveSerperApiKey,
   resolveHighResPreviewImageFromSourcePage,
   resolveSearchProviderMode,
@@ -1362,7 +1363,7 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
               uploadResp.status,
               uploadErr
             ),
-            errorMsg: `Google Lens upload: ${uploadErr}`,
+            errorMsg: `Google Lens upload: ${redactSecretQueryParams(uploadErr, cleanSerpKey)}`,
           };
         }
       }
@@ -1400,7 +1401,7 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
             lensResp.status,
             errText
           ),
-          errorMsg: `Google Lens search: ${errText}`,
+          errorMsg: `Google Lens search: ${redactSecretQueryParams(errText, cleanSerpKey)}`,
         };
       }
 
@@ -1413,7 +1414,7 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
       return {
         matches: [],
         failedWithQuotaOrError: true,
-        errorMsg: `Google Lens: ${msg}`,
+        errorMsg: `Google Lens: ${redactSecretQueryParams(msg, cleanSerpKey)}`,
       };
     }
   };
@@ -1606,7 +1607,10 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
       >;
 
       if (!yandexResp.ok || yandexJson.error) {
-        const yErr = `Yandex Images: ${yandexJson.error || `HTTP ${yandexResp.status}`}`;
+        const yErr = `Yandex Images: ${redactSecretQueryParams(
+          String(yandexJson.error || `HTTP ${yandexResp.status}`),
+          cleanSerpKey
+        )}`;
         return {
           matches: [],
           yandexPublicImageUrl: hostUpload.publicImageUrl,
@@ -1627,7 +1631,7 @@ export async function querySerpApiVisualEnginesForSingleFrame(params: {
         matches: [],
         yandexPublicImageUrl: hostUpload.publicImageUrl,
         yandexHostProvider: hostUpload.provider,
-        yandexError: `Yandex Images: ${msg}`,
+        yandexError: `Yandex Images: ${redactSecretQueryParams(msg, cleanSerpKey)}`,
       };
     }
   })();

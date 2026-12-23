@@ -9,7 +9,7 @@ Person Trace is intended for **open-source research and educational use only**. 
 ## Core Architecture
 
 - **Seed Research Form**: Full Name, Alias/Username, Email, Domain, and optional Profile Photo upload with client-side 64-bit `dHash` calculation.
-- **Search & Grounding Pipeline**: Express 4 backend orchestrating SearXNG, SerpApi / Serper / Google Lens reverse-image hooks, and `gemini-2.5-flash` with Google Search grounding.
+- **Search & Grounding Pipeline**: Express 4 backend orchestrating SearXNG, SerpApi / Serper / Google Lens reverse-image hooks, and `gemini-3.5-flash-lite` with Google Search grounding.
 - **Two-Tier Caching**: In-memory / IndexedDB 64-bit `dHash` Hamming-distance lookup paired with persistent disk cache JSON (`data/seed-cache.json` + `data/runtime-cache.json`).
 - **Dossier Export Engine**: Export structured subject dossiers as **PDF** (`jsPDF`) or **ZIP** (`JSZip` containing `dossier.md`, `dossier.json`, `dossier.pdf`, and uploaded photo when present).
 
@@ -27,7 +27,7 @@ Default local dev port is **`3001`** (`http://localhost:3001`), configurable via
 Copy `.env.example` to `.env` and populate any keys you wish to enable:
 
 - `PORT` — server port (defaults to `3001`)
-- `GEMINI_API_KEY` — enables `gemini-2.5-flash` Google Search grounding and synthesis
-- `SEARXNG_URL` — optional self-hosted SearXNG instance URL
+- `GEMINI_API_KEY` — enables `gemini-3.5-flash-lite` Google Search grounding and synthesis
+- `SEARXNG_URL` — SearXNG instance URL override (defaults automatically to `https://my-searxng-w0oz.onrender.com`)
 - `SERPAPI_KEY` / `SERPER_API_KEY` — optional Google Lens / web search providers
 - `ADMIN_PASSCODE` / `DEV_PASSCODE` — optional server-side passcodes for the protected admin dossier route

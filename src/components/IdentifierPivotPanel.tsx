@@ -216,17 +216,42 @@ const EmailIntelCard: React.FC<{
       </div>
     )}
 
-    {email.gravatarFound && isSafeHttpUrl(email.gravatarUrl) && (
-      <a
-        href={email.gravatarUrl}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="inline-flex items-center gap-1 text-[10px] font-mono text-[#D97757] hover:underline"
+    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[#2A2824]">
+      <span
+        data-testid="email-pgp-status"
+        className={`px-2 py-0.5 rounded border text-[10px] font-mono ${
+          email.pgpKeyFound
+            ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+            : 'bg-[#141311] border-[#312F2B] text-[#8E8A82]'
+        }`}
       >
-        <span>Open Gravatar profile</span>
-        <ExternalLink className="w-2.5 h-2.5" />
-      </a>
-    )}
+        {email.pgpKeyFound
+          ? `OpenPGP: found${email.pgpFingerprint ? ` (${email.pgpFingerprint.slice(-8)})` : ''}`
+          : 'OpenPGP: none'}
+      </span>
+      {email.pgpKeyFound && isSafeHttpUrl(email.pgpKeyserverUrl) && (
+        <a
+          href={email.pgpKeyserverUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 text-[10px] font-mono text-[#D97757] hover:underline"
+        >
+          <span>View PGP key</span>
+          <ExternalLink className="w-2.5 h-2.5" />
+        </a>
+      )}
+      {email.gravatarFound && isSafeHttpUrl(email.gravatarUrl) && (
+        <a
+          href={email.gravatarUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 text-[10px] font-mono text-[#D97757] hover:underline"
+        >
+          <span>Open Gravatar profile</span>
+          <ExternalLink className="w-2.5 h-2.5" />
+        </a>
+      )}
+    </div>
   </div>
 );
 
@@ -288,6 +313,36 @@ const DomainIntelCard: React.FC<{ domain: DomainPivotResult }> = ({ domain }) =>
         </div>
       )}
     </div>
+
+    {domain.wayback && (
+      <div
+        data-testid="domain-wayback-summary"
+        className="pt-2 border-t border-[#2A2824] flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono"
+      >
+        <div className="text-[#C8C4BC]">
+          Wayback Archive:{' '}
+          {domain.wayback.earliestArchiveDate ? (
+            <span className="text-sky-300">first {domain.wayback.earliestArchiveDate}</span>
+          ) : (
+            <span className="text-[#8E8A82]">first —</span>
+          )}
+          {domain.wayback.latestArchiveDate && (
+            <span className="text-[#A6A29A]"> · latest {domain.wayback.latestArchiveDate}</span>
+          )}
+        </div>
+        {isSafeHttpUrl(domain.wayback.snapshotUrl) && (
+          <a
+            href={domain.wayback.snapshotUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-[#D97757] hover:underline"
+          >
+            <span>Open archive</span>
+            <ExternalLink className="w-2.5 h-2.5" />
+          </a>
+        )}
+      </div>
+    )}
   </div>
 );
 

@@ -123,3 +123,41 @@ test('buildEntityGraph deduplicates nodes, scales edge weights, and rejects non-
   );
   assert.equal(dhashEdge?.weight, 0.1);
 });
+
+test('buildEntityGraph populates extracted @handles and top source_domain nodes even when candidates is empty', () => {
+  const graph = buildEntityGraph('Sam Altman', [], null, [
+    {
+      title: 'Sam Altman - Wikipedia',
+      url: 'https://en.wikipedia.org/wiki/Sam_Altman',
+      snippet: 'CEO of OpenAI',
+      domain: 'en.wikipedia.org',
+    },
+    {
+      title: 'Sam Altman (@sama) / X',
+      url: 'https://x.com/sama',
+      snippet: 'CEO of OpenAI',
+      domain: 'x.com',
+    },
+    {
+      title: 'Sam Altman - Forbes',
+      url: 'https://www.forbes.com/profile/sam-altman/',
+      snippet: 'Entrepreneur and investor',
+      domain: 'forbes.com',
+    },
+    {
+      title: 'Sam Altman | Britannica',
+      url: 'https://www.britannica.com/money/Sam-Altman',
+      snippet: 'American entrepreneur',
+      domain: 'britannica.com',
+    },
+  ]);
+
+  assert.ok(graph.nodes.length >= 6);
+  assert.ok(graph.edges.length >= 5);
+  assert.ok(graph.nodes.some((n) => n.id === 'user:handle:sama' && n.label === '@sama'));
+  assert.ok(graph.nodes.some((n) => n.id === 'source_domain:en.wikipedia.org'));
+  assert.ok(graph.nodes.some((n) => n.id === 'source_domain:x.com'));
+  assert.ok(graph.nodes.some((n) => n.id === 'source_domain:forbes.com'));
+  assert.ok(graph.nodes.some((n) => n.id === 'source_domain:britannica.com'));
+});
+

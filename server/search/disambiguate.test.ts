@@ -68,30 +68,35 @@ test('disambiguateResults returns empty fallback without calling Gemini when raw
   assert.deepEqual(result.unassignedSources, []);
 });
 
-test('disambiguateResults falls back cleanly when aiClient is null', async () => {
+test('disambiguateResults runs deterministic fallback with explicit error reason when aiClient is null', async () => {
   const result = await disambiguateResults(SAMPLE_SEED, SAMPLE_SOURCES, [], { aiClient: null });
 
   assert.equal(result.querySeed, formatQuerySeed(SAMPLE_SEED));
-  assert.deepEqual(result.candidates, []);
-  assert.equal(result.unassignedSources.length, SAMPLE_SOURCES.length);
+  assert.equal(result.disambiguationMode, 'deterministic_fallback');
+  assert.ok(result.disambiguationError?.includes('GEMINI_API_KEY'));
+  assert.equal(result.candidates.length, 1);
+  assert.equal(result.candidates[0].sources.length, 2);
+  // Dental clinic homonym should remain unassigned
   assert.deepEqual(
     result.unassignedSources.map((s) => s.url),
-    SAMPLE_SOURCES.map((s) => s.url)
+    [SAMPLE_SOURCES[2].url]
   );
 });
 
-test('disambiguateResults falls back cleanly when Gemini throws an error', async () => {
+test('disambiguateResults runs deterministic fallback and records error when Gemini throws', async () => {
   const aiClient = createMockAiClient(async () => {
     throw new Error('upstream 503');
   });
 
   const result = await disambiguateResults(SAMPLE_SEED, SAMPLE_SOURCES, [], { aiClient });
 
-  assert.deepEqual(result.candidates, []);
-  assert.equal(result.unassignedSources.length, SAMPLE_SOURCES.length);
+  assert.equal(result.disambiguationMode, 'deterministic_fallback');
+  assert.ok(result.disambiguationError?.includes('upstream 503'));
+  assert.equal(result.candidates.length, 1);
+  assert.equal(result.unassignedSources.length, 1);
 });
 
-test('disambiguateResults falls back cleanly when Gemini times out', async () => {
+test('disambiguateResults runs deterministic fallback and records timeout error when Gemini times out', async () => {
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
   const aiClient = createMockAiClient(
     () =>
@@ -108,26 +113,67 @@ test('disambiguateResults falls back cleanly when Gemini times out', async () =>
 
   if (pendingTimer) clearTimeout(pendingTimer);
 
-  assert.deepEqual(result.candidates, []);
-  assert.equal(result.unassignedSources.length, SAMPLE_SOURCES.length);
+  assert.equal(result.disambiguationMode, 'deterministic_fallback');
+  assert.ok(result.disambiguationError?.includes('timed out'));
+  assert.equal(result.candidates.length, 1);
 });
 
-test('disambiguateResults falls back cleanly on malformed JSON or empty response text', async () => {
+test('disambiguateResults runs deterministic fallback on malformed JSON, empty text, or empty Gemini candidates', async () => {
   const badJsonClient = createMockAiClient(async () => ({ text: 'not valid json {' }));
   const badResult = await disambiguateResults(SAMPLE_SEED, SAMPLE_SOURCES, [], {
     aiClient: badJsonClient,
   });
-
-  assert.deepEqual(badResult.candidates, []);
-  assert.equal(badResult.unassignedSources.length, SAMPLE_SOURCES.length);
+  assert.equal(badResult.disambiguationMode, 'deterministic_fallback');
+  assert.ok(badResult.disambiguationError);
+  assert.equal(badResult.candidates.length, 1);
 
   const emptyTextClient = createMockAiClient(async () => ({ text: '   ' }));
   const emptyResult = await disambiguateResults(SAMPLE_SEED, SAMPLE_SOURCES, [], {
     aiClient: emptyTextClient,
   });
+  assert.equal(emptyResult.disambiguationMode, 'deterministic_fallback');
+  assert.ok(emptyResult.disambiguationError?.includes('empty response'));
+  assert.equal(emptyResult.candidates.length, 1);
 
-  assert.deepEqual(emptyResult.candidates, []);
-  assert.equal(emptyResult.unassignedSources.length, SAMPLE_SOURCES.length);
+  const emptyCandidatesClient = createMockAiClient(async () => ({
+    text: JSON.stringify({
+      querySeed: 'Sam Altman',
+      candidates: [],
+      unassignedSources: SAMPLE_SOURCES,
+    }),
+  }));
+  const samSources: DisambiguatedSource[] = [
+    {
+      title: 'Sam Altman - Wikipedia',
+      url: 'https://en.wikipedia.org/wiki/Sam_Altman',
+      snippet: 'CEO of OpenAI and former president of Y Combinator. Studied at Stanford.',
+      domain: 'en.wikipedia.org',
+    },
+    {
+      title: 'Sam Altman (@sama) / X',
+      url: 'https://x.com/sama',
+      snippet: 'CEO of OpenAI.',
+      domain: 'x.com',
+    },
+    {
+      title: 'Sam Altman - Forbes',
+      url: 'https://www.forbes.com/profile/sam-altman/',
+      snippet: 'Sam Altman leads OpenAI and previously led Y Combinator.',
+      domain: 'forbes.com',
+    },
+  ];
+  const emptyCandResult = await disambiguateResults(
+    { fullName: 'Sam Altman' },
+    samSources,
+    [],
+    { aiClient: emptyCandidatesClient }
+  );
+  assert.equal(emptyCandResult.disambiguationMode, 'deterministic_fallback');
+  assert.ok(emptyCandResult.disambiguationError?.includes('0 candidates'));
+  assert.equal(emptyCandResult.candidates.length, 1);
+  assert.ok(emptyCandResult.candidates[0].label.includes('OpenAI'));
+  assert.ok(emptyCandResult.candidates[0].usernames.includes('sama'));
+  assert.equal(emptyCandResult.candidates[0].sources.length, 3);
 });
 
 test('normalizeDisambiguationResult sorts candidates, clamps values, and preserves omitted sources', () => {
@@ -227,6 +273,7 @@ test('disambiguateResults returns normalized candidates from valid Gemini JSON',
 
   const result = await disambiguateResults(SAMPLE_SEED, SAMPLE_SOURCES, [], { aiClient });
 
+  assert.equal(result.disambiguationMode, 'gemini');
   assert.equal(result.candidates.length, 1);
   assert.equal(result.candidates[0].confidence, 92);
   assert.equal(result.candidates[0].sources.length, 2);

@@ -1,29 +1,40 @@
 import React, { useMemo } from 'react';
 import * as d3 from 'd3';
 import type { PersonTraceSearchHit } from '../types/persontrace';
+import {
+  classifySourceCategory,
+  type SourceCategoryBucket,
+} from '../utils/entityExtractors';
 
 interface SourceDistributionChartProps {
   hits: PersonTraceSearchHit[];
 }
 
+const CATEGORY_COLORS: Record<SourceCategoryBucket, string> = {
+  'News & Media': '#D97757',
+  'Reference / Wiki': '#38BDF8',
+  'Social / Profiles': '#10B981',
+  'Developer / Code': '#818CF8',
+  'Other Web': '#94A3B8',
+};
+
 export const SourceDistributionChart: React.FC<SourceDistributionChartProps> = ({ hits }) => {
   const buckets = useMemo(() => {
-    const counts = new Map<string, number>();
+    const counts = new Map<SourceCategoryBucket, number>();
     for (const h of hits) {
-      const key = h.platform || 'News & Web';
+      const key = classifySourceCategory(h.url, h.domain);
       counts.set(key, (counts.get(key) || 0) + 1);
     }
     return Array.from(counts.entries())
       .map(([label, count]) => ({ label, count }))
-      .sort((a, b) => b.count - a.count)
-      .slice(0, 6);
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
   }, [hits]);
 
   if (buckets.length === 0) return null;
 
-  const width = 420;
+  const width = 720;
   const rowH = 26;
-  const labelW = 128;
+  const labelW = 154;
   const barMaxW = width - labelW - 44;
   const height = buckets.length * rowH + 12;
 
@@ -49,7 +60,7 @@ export const SourceDistributionChart: React.FC<SourceDistributionChartProps> = (
         viewBox={`0 0 ${width} ${height}`}
         className="w-full h-auto block"
         role="img"
-        aria-label="Hit distribution by platform"
+        aria-label="Hit distribution by source category"
       >
         {buckets.map((bucket, idx) => {
           const y = idx * rowH + 6;
@@ -63,7 +74,7 @@ export const SourceDistributionChart: React.FC<SourceDistributionChartProps> = (
                 fontSize={11}
                 fontFamily="IBM Plex Mono, monospace"
               >
-                {bucket.label.length > 16 ? `${bucket.label.slice(0, 15)}…` : bucket.label}
+                {bucket.label}
               </text>
               <rect
                 x={labelW}
@@ -81,7 +92,7 @@ export const SourceDistributionChart: React.FC<SourceDistributionChartProps> = (
                 width={barW}
                 height={14}
                 rx={3}
-                fill={idx === 0 ? '#D97757' : '#A65D46'}
+                fill={CATEGORY_COLORS[bucket.label] || '#D97757'}
               />
               <text
                 x={labelW + barMaxW + 8}

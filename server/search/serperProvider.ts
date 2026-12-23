@@ -74,6 +74,23 @@ export class SerperProviderError extends Error {
 }
 
 /**
+ * Redacts raw API keys and `api_key=...` query parameters from error messages or upstream URLs
+ * before returning or logging them.
+ */
+export function redactSecretQueryParams(text: string, secret?: string): string {
+  let out = String(text || '');
+  const cleanSecret = String(secret || '').trim();
+  if (cleanSecret.length >= 8) {
+    out = out.split(cleanSecret).join('[REDACTED]');
+    const encoded = encodeURIComponent(cleanSecret);
+    if (encoded !== cleanSecret) {
+      out = out.split(encoded).join('[REDACTED]');
+    }
+  }
+  return out.replace(/([?&]api_key=)[^&\s"'<>)]+/gi, '$1[REDACTED]');
+}
+
+/**
  * Checks whether an HTTP status code or error message indicates a quota, rate-limit (429),
  * or authentication/key failure that should trigger automatic provider failover in `auto` mode.
  */

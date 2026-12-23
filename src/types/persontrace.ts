@@ -348,6 +348,8 @@ export interface CandidateProfile {
   roles: string[];
   usernames: string[];
   avatarUrls: string[];
+  avatarUrl?: string;
+  subjectDescription?: string;
   signals: EntityMatchSignal[];
   sources: DisambiguatedSource[];
 }
@@ -356,6 +358,9 @@ export interface DisambiguationResult {
   querySeed: string;
   candidates: CandidateProfile[];
   unassignedSources: DisambiguatedSource[];
+  disambiguationMode?: 'gemini' | 'deterministic_fallback' | 'empty';
+  disambiguationModel?: string;
+  disambiguationError?: string;
 }
 
 export type PivotStatus = 'found' | 'not_found' | 'error' | 'timeout';
@@ -381,6 +386,16 @@ export interface EmailPivotResult {
   mxRecords: string[];
   disposableLikely: boolean;
   providerHint?: string;
+  pgpKeyFound?: boolean;
+  pgpFingerprint?: string;
+  pgpKeyserverUrl?: string;
+}
+
+export interface WaybackSummary {
+  earliestArchiveDate?: string;
+  latestArchiveDate?: string;
+  snapshotUrl?: string;
+  checkedAt: string;
 }
 
 export interface DomainPivotResult {
@@ -392,6 +407,7 @@ export interface DomainPivotResult {
   rdapCreatedAt?: string;
   rdapRegistrar?: string;
   rdapExpiresAt?: string;
+  wayback?: WaybackSummary;
   checkedAt: string;
 }
 
@@ -428,6 +444,8 @@ export interface PersonTraceResultBundle {
   queriesExecuted: string[];
   summary: string;
   likelyIdentity: string;
+  subjectDescription?: string;
+  avatarUrl?: string;
   confidenceLevel: 'High' | 'Medium' | 'Exploratory';
   suggestedQueries: string[];
   hits: PersonTraceSearchHit[];
@@ -504,6 +522,20 @@ export interface SnapshotDiff {
     after: number;
     delta: number;
   }>;
+}
+
+export type TraceProgressStageId =
+  | 'search'
+  | 'pivots'
+  | 'disambiguate'
+  | 'avatar'
+  | 'synthesis';
+
+export interface TraceProgressEvent {
+  stage: TraceProgressStageId;
+  status: 'active' | 'done' | 'skipped';
+  detail?: string;
+  elapsedMs?: number;
 }
 
 export interface StudioKeyboardShortcutItem {

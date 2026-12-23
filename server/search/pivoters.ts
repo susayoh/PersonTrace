@@ -13,7 +13,8 @@ import type {
 
 const DEFAULT_FETCH_TIMEOUT_MS = 4500;
 const DEFAULT_DNS_TIMEOUT_MS = 4000;
-const DEFAULT_RDAP_TIMEOUT_MS = 4000;
+const DEFAULT_RDAP_TIMEOUT_MS = 7500;
+const DEFAULT_WAYBACK_TIMEOUT_MS = 7500;
 const POLITE_USER_AGENT = 'PersonTrace-OSINT-Research/1.0 (+https://github.com/susayoh/person-trace)';
 
 const DISPOSABLE_EMAIL_DOMAINS = new Set([
@@ -230,6 +231,36 @@ async function fetchWithTimeout(
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+  retries = 1
+): Promise<Response> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const resp = await fetchWithTimeout(url, init, timeoutMs, fetchImpl);
+      if (
+        attempt < retries &&
+        (resp.status === 429 || resp.status === 502 || resp.status === 503 || resp.status === 504)
+      ) {
+        await new Promise((r) => setTimeout(r, 300));
+        continue;
+      }
+      return resp;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 300));
+        continue;
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Request failed after retry');
 }
 
 function classifyFetchError(err: unknown): PivotStatus {
@@ -611,7 +642,13 @@ export async function pivotEmail(
     )
     .catch(() => [] as string[]);
 
-  const [gravatarFound, mxRecords] = await Promise.all([gravatarTask, mxTask]);
+  const pgpTask = lookupOpenPgpKeyByEmail(email, timeoutMs, fetchImpl).catch(
+    (): { pgpKeyFound: boolean; pgpFingerprint?: string; pgpKeyserverUrl?: string } => ({
+      pgpKeyFound: false,
+    })
+  );
+
+  const [gravatarFound, mxRecords, pgp] = await Promise.all([gravatarTask, mxTask, pgpTask]);
   const disposableLikely = isDisposableEmailDomain(domain);
   const providerHint = inferEmailProviderHint(mxRecords);
 
@@ -623,6 +660,148 @@ export async function pivotEmail(
     mxRecords,
     disposableLikely,
     providerHint,
+    pgpKeyFound: pgp.pgpKeyFound,
+    pgpFingerprint: pgp.pgpFingerprint,
+    pgpKeyserverUrl: pgp.pgpKeyserverUrl,
+  };
+}
+
+function parseWaybackTimestampToIso(ts?: string | null): string | undefined {
+  if (!ts || !/^\d{8}/.test(ts)) return undefined;
+  const y = ts.slice(0, 4);
+  const m = ts.slice(4, 6);
+  const d = ts.slice(6, 8);
+  const yearNum = Number(y);
+  const monthNum = Number(m);
+  const dayNum = Number(d);
+  if (yearNum < 1995 || monthNum < 1 || monthNum > 12 || dayNum < 1 || dayNum > 31) {
+    return undefined;
+  }
+  return `${y}-${m}-${d}`;
+}
+
+async function lookupOpenPgpKeyByEmail(
+  email: string,
+  timeoutMs: number,
+  fetchImpl: typeof fetch
+): Promise<{ pgpKeyFound: boolean; pgpFingerprint?: string; pgpKeyserverUrl?: string }> {
+  const encodedEmail = encodeURIComponent(email);
+  const keysOpenPgpUrl = `https://keys.openpgp.org/vks/v1/by-email/${encodedEmail}`;
+  const hkpUrl = `https://keyserver.ubuntu.com/pks/lookup?op=index&options=mr&search=${encodedEmail}`;
+
+  try {
+    const resp = await fetchWithTimeout(
+      hkpUrl,
+      {
+        headers: {
+          Accept: 'text/plain',
+          'User-Agent': POLITE_USER_AGENT,
+        },
+      },
+      timeoutMs,
+      fetchImpl
+    );
+    if (resp.ok) {
+      const body = await resp.text();
+      const pubLine = body
+        .split(/\r?\n/)
+        .find((line) => line.startsWith('pub:'));
+      if (pubLine) {
+        const parts = pubLine.split(':');
+        const fingerprint = (parts[1] || '').trim().toUpperCase() || undefined;
+        return {
+          pgpKeyFound: true,
+          pgpFingerprint: fingerprint,
+          pgpKeyserverUrl: `https://keyserver.ubuntu.com/pks/lookup?search=${encodedEmail}&fingerprint=on&op=index`,
+        };
+      }
+    }
+  } catch {
+    // Fall through to keys.openpgp.org HEAD check
+  }
+
+  try {
+    const resp = await fetchWithTimeout(
+      keysOpenPgpUrl,
+      {
+        method: 'HEAD',
+        headers: { 'User-Agent': POLITE_USER_AGENT },
+      },
+      timeoutMs,
+      fetchImpl
+    );
+    if (resp.status === 200) {
+      return {
+        pgpKeyFound: true,
+        pgpKeyserverUrl: `https://keys.openpgp.org/search?q=${encodedEmail}`,
+      };
+    }
+  } catch {
+    // ignore
+  }
+
+  return { pgpKeyFound: false };
+}
+
+async function lookupWaybackArchiveForDomain(
+  domain: string,
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+  checkedAt: string
+) {
+  const encoded = encodeURIComponent(domain);
+  const cdxUrl = `https://web.archive.org/cdx/search/cdx?url=${encoded}&output=json&limit=1&fl=timestamp&sort=asc`;
+  const availUrl = `https://archive.org/wayback/available?url=${encoded}`;
+
+  const earliestTask = fetchWithRetry(
+    cdxUrl,
+    { headers: { Accept: 'application/json', 'User-Agent': POLITE_USER_AGENT } },
+    Math.max(timeoutMs, DEFAULT_WAYBACK_TIMEOUT_MS),
+    fetchImpl,
+    1
+  )
+    .then(async (resp) => {
+      if (!resp.ok) return undefined;
+      const rows = (await resp.json()) as unknown;
+      if (Array.isArray(rows) && Array.isArray(rows[1]) && typeof rows[1][0] === 'string') {
+        return parseWaybackTimestampToIso(rows[1][0]);
+      }
+      return undefined;
+    })
+    .catch(() => undefined);
+
+  const latestTask = fetchWithRetry(
+    availUrl,
+    { headers: { Accept: 'application/json', 'User-Agent': POLITE_USER_AGENT } },
+    Math.max(timeoutMs, DEFAULT_WAYBACK_TIMEOUT_MS),
+    fetchImpl,
+    1
+  )
+    .then(async (resp) => {
+      if (!resp.ok) return {};
+      const data = (await resp.json()) as {
+        archived_snapshots?: {
+          closest?: { timestamp?: string; url?: string; available?: boolean };
+        };
+      };
+      const closest = data?.archived_snapshots?.closest;
+      if (!closest?.available) return {};
+      return {
+        latestArchiveDate: parseWaybackTimestampToIso(closest.timestamp),
+        snapshotUrl: isSafeHttpUrl(closest.url) ? closest.url : undefined,
+      };
+    })
+    .catch(() => ({} as { latestArchiveDate?: string; snapshotUrl?: string }));
+
+  const [earliestArchiveDate, latest] = await Promise.all([earliestTask, latestTask]);
+  if (!earliestArchiveDate && !latest.latestArchiveDate && !latest.snapshotUrl) {
+    return undefined;
+  }
+  return {
+    earliestArchiveDate,
+    latestArchiveDate: latest.latestArchiveDate,
+    snapshotUrl: latest.snapshotUrl || `https://web.archive.org/web/*/${domain}`,
+    checkedAt,
   };
 }
 
@@ -675,63 +854,83 @@ export async function pivotDomain(
     .catch(() => [] as string[]);
 
   const rdapTask = (async () => {
-    try {
-      const resp = await fetchWithTimeout(
-        `https://rdap.org/domain/${encodeURIComponent(domain)}`,
-        {
-          headers: {
-            Accept: 'application/rdap+json, application/json',
-            'User-Agent': POLITE_USER_AGENT,
+    const tld = domain.split('.').pop()?.toLowerCase() || '';
+    const candidates = [
+      `https://rdap.org/domain/${encodeURIComponent(domain)}`,
+      ...(tld === 'com'
+        ? [`https://rdap.verisign.com/com/v1/domain/${encodeURIComponent(domain.toUpperCase())}`]
+        : tld === 'net'
+          ? [`https://rdap.verisign.com/net/v1/domain/${encodeURIComponent(domain.toUpperCase())}`]
+          : tld === 'org'
+            ? [`https://rdap.publicinterestregistry.org/rdap/domain/${encodeURIComponent(domain)}`]
+            : []),
+    ];
+    for (const endpoint of candidates) {
+      try {
+        const resp = await fetchWithRetry(
+          endpoint,
+          {
+            headers: {
+              Accept: 'application/rdap+json, application/json',
+              'User-Agent': POLITE_USER_AGENT,
+            },
           },
-        },
-        timeoutMs,
-        fetchImpl
-      );
-      if (!resp.ok) return {};
-      const data = (await resp.json()) as {
-        events?: Array<{ eventAction?: string; eventDate?: string }>;
-        entities?: Array<{ roles?: string[]; vcardArray?: unknown[] }>;
-      };
+          Math.max(timeoutMs, DEFAULT_RDAP_TIMEOUT_MS),
+          fetchImpl,
+          endpoint.includes('rdap.org') ? 0 : 1
+        );
+        if (!resp.ok) continue;
+        const data = (await resp.json()) as {
+          events?: Array<{ eventAction?: string; eventDate?: string }>;
+          entities?: Array<{ roles?: string[]; vcardArray?: unknown[] }>;
+        };
 
-      let rdapCreatedAt: string | undefined;
-      let rdapExpiresAt: string | undefined;
-      for (const ev of data.events || []) {
-        const action = (ev.eventAction || '').toLowerCase();
-        if ((action === 'registration' || action === 'created') && !rdapCreatedAt) {
-          rdapCreatedAt = toIsoDateOrUndefined(ev.eventDate);
-        } else if (action === 'expiration' && !rdapExpiresAt) {
-          rdapExpiresAt = toIsoDateOrUndefined(ev.eventDate);
+        let rdapCreatedAt: string | undefined;
+        let rdapExpiresAt: string | undefined;
+        for (const ev of data.events || []) {
+          const action = (ev.eventAction || '').toLowerCase();
+          if ((action === 'registration' || action === 'created') && !rdapCreatedAt) {
+            rdapCreatedAt = toIsoDateOrUndefined(ev.eventDate);
+          } else if (action === 'expiration' && !rdapExpiresAt) {
+            rdapExpiresAt = toIsoDateOrUndefined(ev.eventDate);
+          }
         }
-      }
 
-      let rdapRegistrar: string | undefined;
-      for (const ent of data.entities || []) {
-        if (Array.isArray(ent.roles) && ent.roles.includes('registrar')) {
-          const vcard = Array.isArray(ent.vcardArray) ? ent.vcardArray[1] : undefined;
-          if (Array.isArray(vcard)) {
-            for (const row of vcard) {
-              if (Array.isArray(row) && row[0] === 'fn' && typeof row[3] === 'string') {
-                rdapRegistrar = cleanText(row[3], 120);
-                break;
+        let rdapRegistrar: string | undefined;
+        for (const ent of data.entities || []) {
+          if (Array.isArray(ent.roles) && ent.roles.includes('registrar')) {
+            const vcard = Array.isArray(ent.vcardArray) ? ent.vcardArray[1] : undefined;
+            if (Array.isArray(vcard)) {
+              for (const row of vcard) {
+                if (Array.isArray(row) && row[0] === 'fn' && typeof row[3] === 'string') {
+                  rdapRegistrar = cleanText(row[3], 120);
+                  break;
+                }
               }
             }
+            if (rdapRegistrar) break;
           }
-          if (rdapRegistrar) break;
         }
-      }
 
-      return { rdapCreatedAt, rdapRegistrar, rdapExpiresAt };
-    } catch {
-      return {};
+        return { rdapCreatedAt, rdapRegistrar, rdapExpiresAt };
+      } catch {
+        // try next RDAP endpoint
+      }
     }
+    return {};
   })();
 
-  const [resolvedIps, mxRecords, nsRecords, txtRecords, rdap] = await Promise.all([
+  const waybackTask = lookupWaybackArchiveForDomain(domain, timeoutMs, fetchImpl, checkedAt).catch(
+    () => undefined
+  );
+
+  const [resolvedIps, mxRecords, nsRecords, txtRecords, rdap, wayback] = await Promise.all([
     ipsTask,
     mxTask,
     nsTask,
     txtTask,
     rdapTask,
+    waybackTask,
   ]);
 
   return {
@@ -743,6 +942,7 @@ export async function pivotDomain(
     rdapCreatedAt: rdap.rdapCreatedAt,
     rdapRegistrar: rdap.rdapRegistrar,
     rdapExpiresAt: rdap.rdapExpiresAt,
+    wayback,
     checkedAt,
   };
 }
@@ -812,6 +1012,9 @@ export function pivotBundleToDisambiguationSources(pivots: {
         `Confirmed domain_match pivot for ${d.domain}.`,
         d.rdapCreatedAt ? `Registered: ${d.rdapCreatedAt.slice(0, 10)}.` : '',
         d.rdapRegistrar ? `Registrar: ${d.rdapRegistrar}.` : '',
+        d.wayback?.earliestArchiveDate
+          ? `Wayback earliest snapshot: ${d.wayback.earliestArchiveDate}.`
+          : '',
         d.resolvedIps.length > 0 ? `IPs: ${d.resolvedIps.slice(0, 3).join(', ')}.` : '',
       ]
         .filter(Boolean)
@@ -981,7 +1184,7 @@ export function extractTimelineEvents(
     });
   }
 
-  // 2. Domain registration date from RDAP pivot
+  // 2. Domain registration date from RDAP pivot & earliest Wayback Machine snapshot
   if (pivots.domain?.rdapCreatedAt) {
     const iso = pivots.domain.rdapCreatedAt.slice(0, 10);
     if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
@@ -996,6 +1199,23 @@ export function extractTimelineEvents(
         sourceUrl: url,
         candidateId: linked?.candidateId,
         confidence: linked?.confidence ?? 92,
+      });
+    }
+  }
+  if (pivots.domain?.wayback?.earliestArchiveDate) {
+    const iso = pivots.domain.wayback.earliestArchiveDate.slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+      const wbUrl =
+        pivots.domain.wayback.snapshotUrl && isSafeHttpUrl(pivots.domain.wayback.snapshotUrl)
+          ? pivots.domain.wayback.snapshotUrl
+          : `https://web.archive.org/web/*/${pivots.domain.domain}`;
+      pushEvent({
+        date: iso,
+        precision: 'day',
+        category: 'web_mention',
+        label: `First Wayback archive: ${pivots.domain.domain}`,
+        sourceUrl: wbUrl,
+        confidence: 88,
       });
     }
   }

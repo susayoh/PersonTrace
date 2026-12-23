@@ -19,11 +19,16 @@ import type {
   PersonSeedInput,
   PersonTraceResultBundle,
   PersonTraceSearchHit,
+  TraceProgressEvent,
 } from './src/types/persontrace';
 import {
   disambiguateResults,
   type AvatarClusterInput,
 } from './server/search/disambiguate';
+import {
+  resolveSubjectAvatar,
+  sanitizeHttpAvatarUrl,
+} from './server/search/avatarResolver';
 import {
   extractTimelineEvents,
   isValidEmailAddress,
@@ -264,6 +269,163 @@ app.post('/api/searxng/test', async (req: Request, res: Response) => {
     searxngUrl: typeof rawUrl === 'string' ? rawUrl : '',
   });
   res.json(result);
+});
+
+app.post('/api/health/providers', async (req: Request, res: Response) => {
+  const started = Date.now();
+  const activeSearxngUrl = resolveActiveSearxngUrl(
+    req,
+    typeof req.body?.clientSearxngUrl === 'string' ? req.body.clientSearxngUrl : undefined
+  );
+  const activeSerpKey = resolveActiveSerpApiKey(req);
+  const activeSerperKey = resolveActiveSerperApiKey(req);
+  const hasGemini = hasConfiguredGeminiKey();
+  const probeLlm = Boolean(req.body?.probeLlm);
+
+  type ProviderCheck = {
+    id: string;
+    label: string;
+    status: 'ok' | 'unconfigured' | 'error';
+    latencyMs: number;
+    detail: string;
+  };
+
+  const timedFetchCheck = async (
+    id: string,
+    label: string,
+    url: string,
+    timeoutMs = 5000
+  ): Promise<ProviderCheck> => {
+    const t0 = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(url, {
+        headers: { 'User-Agent': 'PersonTrace-HealthCheck/1.0' },
+        signal: controller.signal,
+      });
+      const latencyMs = Date.now() - t0;
+      if (resp.ok) {
+        return { id, label, status: 'ok', latencyMs, detail: `HTTP ${resp.status} reachable` };
+      }
+      return { id, label, status: 'error', latencyMs, detail: `HTTP ${resp.status}` };
+    } catch (err) {
+      const msg = err instanceof Error && err.name === 'AbortError' ? 'Timed out' : 'Unreachable';
+      return { id, label, status: 'error', latencyMs: Date.now() - t0, detail: msg };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const searxTask: Promise<ProviderCheck> = activeSearxngUrl
+    ? (async () => {
+        const t0 = Date.now();
+        const r = await testSearxngConnection({ searxngUrl: activeSearxngUrl }).catch(() => ({
+          ok: false,
+          latencyMs: Date.now() - t0,
+          resultCount: 0,
+          error: 'SearXNG check failed',
+        }));
+        return {
+          id: 'searxng',
+          label: 'SearXNG',
+          status: r.ok ? 'ok' : 'error',
+          latencyMs: r.latencyMs ?? Date.now() - t0,
+          detail: r.ok ? `${r.resultCount ?? 0} sample hits` : r.error || 'Unreachable',
+        };
+      })()
+    : Promise.resolve({
+        id: 'searxng',
+        label: 'SearXNG',
+        status: 'unconfigured',
+        latencyMs: 0,
+        detail: 'Not configured',
+      });
+
+  const rdapTask = timedFetchCheck('rdap', 'RDAP Registry', 'https://rdap.iana.org/domain/example.com', 6000);
+  const waybackTask = timedFetchCheck(
+    'wayback',
+    'Wayback Archive',
+    'https://archive.org/wayback/available?url=example.com',
+    6500
+  );
+
+  const serpTask: Promise<ProviderCheck> = activeSerpKey
+    ? timedFetchCheck(
+        'serpapi',
+        'SerpApi',
+        `https://serpapi.com/account.json?api_key=${encodeURIComponent(activeSerpKey)}`,
+        5000
+      ).then((r) => ({
+        ...r,
+        detail: r.status === 'ok' ? 'Key valid & reachable' : r.detail,
+      }))
+    : Promise.resolve({
+        id: 'serpapi',
+        label: 'SerpApi',
+        status: 'unconfigured',
+        latencyMs: 0,
+        detail: 'No server key configured',
+      });
+
+  const serperTask: Promise<ProviderCheck> = Promise.resolve(
+    activeSerperKey
+      ? { id: 'serper', label: 'Serper.dev', status: 'ok', latencyMs: 0, detail: 'Server key configured' }
+      : { id: 'serper', label: 'Serper.dev', status: 'unconfigured', latencyMs: 0, detail: 'No server key configured' }
+  );
+
+  const geminiTask: Promise<ProviderCheck> = !hasGemini
+    ? Promise.resolve({
+        id: 'gemini',
+        label: 'Gemini API',
+        status: 'unconfigured',
+        latencyMs: 0,
+        detail: 'GEMINI_API_KEY missing',
+      })
+    : !probeLlm
+      ? Promise.resolve({
+          id: 'gemini',
+          label: 'Gemini API',
+          status: 'ok',
+          latencyMs: 0,
+          detail: 'Key configured (click Probe to ping)',
+        })
+      : (async () => {
+          const t0 = Date.now();
+          try {
+            const client = getGeminiClient();
+            await Promise.race([
+              client.models.generateContent({
+                model: 'gemini-3.5-flash-lite',
+                contents: [{ role: 'user', parts: [{ text: 'Reply OK' }] }],
+                config: { maxOutputTokens: 4, temperature: 0 },
+              }),
+              new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6500)),
+            ]);
+            return {
+              id: 'gemini',
+              label: 'Gemini API',
+              status: 'ok',
+              latencyMs: Date.now() - t0,
+              detail: 'gemini-3.5-flash-lite responding',
+            };
+          } catch (err) {
+            return {
+              id: 'gemini',
+              label: 'Gemini API',
+              status: 'error',
+              latencyMs: Date.now() - t0,
+              detail: sanitizeServerErrorMessage(err instanceof Error ? err.message : 'Ping failed'),
+            };
+          }
+        })();
+
+  const checks = await Promise.all([searxTask, serpTask, serperTask, rdapTask, waybackTask, geminiTask]);
+  res.json({
+    checkedAt: new Date().toISOString(),
+    totalElapsedMs: Date.now() - started,
+    checks,
+  });
 });
 
 app.use('/api/config/serpapi', (req: Request, _res: Response, next) => {
@@ -541,84 +703,174 @@ app.post('/api/search/describe', async (req: Request, res: Response) => {
  * Combines:
  * - Multi-engine web search (SearXNG / SerpApi / Serper / DuckDuckGo / Reddit)
  * - Optional profile photo 64-bit dHash check + persistent two-tier cache lookup + image origin pipeline
- * - Optional gemini-2.5-flash with Google Search grounding synthesis
+ * - Optional gemini-3.5-flash-lite with Google Search grounding synthesis
  */
-app.post('/api/search/person-trace', async (req: Request, res: Response) => {
-  const startedAtMs = Date.now();
+const ALLOWED_AVATAR_PROXY_HOSTS = new Set([
+  'upload.wikimedia.org',
+  'thumb.wikimedia.org',
+  'avatars.githubusercontent.com',
+  'www.gravatar.com',
+  'gravatar.com',
+  'secure.gravatar.com',
+  'styles.redditmedia.com',
+  'b.thumbs.redditmedia.com',
+  'a.thumbs.redditmedia.com',
+  'media2.dev.to',
+  'media.dev.to',
+  'gitlab.com',
+  'pbs.twimg.com',
+]);
+
+app.get('/api/avatar-proxy', async (req: Request, res: Response) => {
+  const rawUrl = typeof req.query?.url === 'string' ? req.query.url : '';
+  const safeUrl = sanitizeHttpAvatarUrl(rawUrl);
+  if (!safeUrl) {
+    res.status(400).json({ error: 'Invalid avatar URL.' });
+    return;
+  }
+  let parsed: URL;
   try {
-    const body = (req.body || {}) as {
-      seed?: Partial<PersonSeedInput>;
-      mode?: HybridSearchMode;
-      localCacheHit?: boolean;
-      localHammingDistance?: number | null;
-      forceRefresh?: boolean;
-      safeSearchOff?: boolean;
-      clientSerpApiKey?: string;
-      clientSerperApiKey?: string;
-      clientSearxngUrl?: string;
-      searchProvider?: SearchProviderMode;
-    };
-
-    const seed: PersonSeedInput = {
-      fullName: String(body.seed?.fullName || '').trim(),
-      alias: String(body.seed?.alias || '').trim(),
-      email: String(body.seed?.email || '').trim(),
-      domain: String(body.seed?.domain || '').trim(),
-      profilePhotoDataUrl:
-        typeof body.seed?.profilePhotoDataUrl === 'string' &&
-        body.seed.profilePhotoDataUrl.startsWith('data:image/')
-          ? body.seed.profilePhotoDataUrl
-          : null,
-      profilePhotoFilename:
-        typeof body.seed?.profilePhotoFilename === 'string'
-          ? body.seed.profilePhotoFilename
-          : undefined,
-      profilePhotoWidth:
-        typeof body.seed?.profilePhotoWidth === 'number'
-          ? body.seed.profilePhotoWidth
-          : undefined,
-      profilePhotoHeight:
-        typeof body.seed?.profilePhotoHeight === 'number'
-          ? body.seed.profilePhotoHeight
-          : undefined,
-      profilePhotoSizeBytes:
-        typeof body.seed?.profilePhotoSizeBytes === 'number'
-          ? body.seed.profilePhotoSizeBytes
-          : undefined,
-      profilePhotoDHash:
-        typeof body.seed?.profilePhotoDHash === 'string' &&
-        /^[0-9a-f]{16}$/i.test(body.seed.profilePhotoDHash.trim())
-          ? body.seed.profilePhotoDHash.trim().toLowerCase()
-          : undefined,
-    };
-
-    const hasPhoto = Boolean(seed.profilePhotoDataUrl);
-    if (!seed.fullName && !seed.alias && !seed.email && !seed.domain && !hasPhoto) {
-      res.status(400).json({
-        error: 'Provide at least one seed identifier (Full Name, Alias, Email, Domain, or Profile Photo).',
-      });
+    parsed = new URL(safeUrl);
+  } catch {
+    res.status(400).json({ error: 'Invalid avatar URL.' });
+    return;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (parsed.protocol !== 'https:' || !ALLOWED_AVATAR_PROXY_HOSTS.has(host)) {
+    res.status(403).json({ error: 'Avatar host not permitted for proxy.' });
+    return;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const upstream = await fetch(safeUrl, {
+      headers: {
+        'User-Agent': 'PersonTrace/1.2 (OSINT Research Tool; https://github.com/susayoh/person-trace)',
+        Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8',
+      },
+      signal: controller.signal,
+    });
+    if (!upstream.ok) {
+      res.status(502).json({ error: 'Unable to fetch remote portrait.' });
       return;
     }
+    const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.startsWith('image/')) {
+      res.status(415).json({ error: 'Upstream resource is not an image.' });
+      return;
+    }
+    const contentLength = Number(upstream.headers.get('content-length') || 0);
+    if (contentLength > 2 * 1024 * 1024) {
+      res.status(413).json({ error: 'Avatar image exceeds size limit.' });
+      return;
+    }
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    if (buf.byteLength > 2 * 1024 * 1024) {
+      res.status(413).json({ error: 'Avatar image exceeds size limit.' });
+      return;
+    }
+    res.setHeader('Content-Type', contentType.split(';')[0]);
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(buf);
+  } catch {
+    res.status(502).json({ error: 'Timed out fetching portrait.' });
+  } finally {
+    clearTimeout(timer);
+  }
+});
 
-    const mode: HybridSearchMode =
-      body.mode === 'fast' || body.mode === 'deep' ? body.mode : 'auto';
-    const queriesExecuted = buildSeedQueries(seed);
-    const primaryQuery =
-      queriesExecuted[0] ||
-      [seed.fullName, seed.alias, seed.email, seed.domain].filter(Boolean).join(' ') ||
-      'public profile lookup';
+type PersonTraceRequestBody = {
+  seed?: Partial<PersonSeedInput>;
+  mode?: HybridSearchMode;
+  localCacheHit?: boolean;
+  localHammingDistance?: number | null;
+  forceRefresh?: boolean;
+  safeSearchOff?: boolean;
+  clientSerpApiKey?: string;
+  clientSerperApiKey?: string;
+  clientSearxngUrl?: string;
+  searchProvider?: SearchProviderMode;
+};
 
-    const activeSerpKey = resolveActiveSerpApiKey(req, body.clientSerpApiKey);
-    const activeSerperKey = resolveActiveSerperApiKey(req, body.clientSerperApiKey);
-    const activeSearxngUrl = resolveActiveSearxngUrl(req, body.clientSearxngUrl);
-    const providerMode = resolveSearchProviderMode(req, body.searchProvider);
-    const safeSearchOff = resolveSafeSearchOff(req, body.safeSearchOff);
-    const forceRefresh = Boolean(body.forceRefresh);
-    const aiClient = hasConfiguredGeminiKey() ? getGeminiClient() : null;
+function isMisleadingConfigNotice(txt?: string | null): boolean {
+  if (!txt) return true;
+  return /Configure SEARXNG_URL|Seed query prepared for/i.test(txt);
+}
 
-    // 1. Server-side dHash & two-tier cache check when a profile photo is supplied
-    const dHashHex = hasPhoto
-      ? seed.profilePhotoDHash || computeDeterministicDHash64(seed.profilePhotoDataUrl!)
+async function executePersonTracePipeline(
+  req: Request,
+  body: PersonTraceRequestBody,
+  onStage?: (event: TraceProgressEvent) => void,
+  onPartial?: (partial: PersonTraceResultBundle) => void,
+  abortSignal?: AbortSignal
+): Promise<{ status: number; error?: string; aborted?: boolean; bundle?: PersonTraceResultBundle }> {
+  const startedAtMs = Date.now();
+  const emit = (stage: TraceProgressEvent['stage'], status: TraceProgressEvent['status'], detail?: string) => {
+    if (abortSignal?.aborted) return;
+    onStage?.({ stage, status, detail, elapsedMs: Date.now() - startedAtMs });
+  };
+
+  const seed: PersonSeedInput = {
+    fullName: String(body.seed?.fullName || '').trim(),
+    alias: String(body.seed?.alias || '').trim(),
+    email: String(body.seed?.email || '').trim(),
+    domain: String(body.seed?.domain || '').trim(),
+    profilePhotoDataUrl:
+      typeof body.seed?.profilePhotoDataUrl === 'string' &&
+      body.seed.profilePhotoDataUrl.startsWith('data:image/')
+        ? body.seed.profilePhotoDataUrl
+        : null,
+    profilePhotoFilename:
+      typeof body.seed?.profilePhotoFilename === 'string'
+        ? body.seed.profilePhotoFilename
+        : undefined,
+    profilePhotoWidth:
+      typeof body.seed?.profilePhotoWidth === 'number'
+        ? body.seed.profilePhotoWidth
+        : undefined,
+    profilePhotoHeight:
+      typeof body.seed?.profilePhotoHeight === 'number'
+        ? body.seed.profilePhotoHeight
+        : undefined,
+    profilePhotoSizeBytes:
+      typeof body.seed?.profilePhotoSizeBytes === 'number'
+        ? body.seed.profilePhotoSizeBytes
+        : undefined,
+    profilePhotoDHash:
+      typeof body.seed?.profilePhotoDHash === 'string' &&
+      /^[0-9a-f]{16}$/i.test(body.seed.profilePhotoDHash.trim())
+        ? body.seed.profilePhotoDHash.trim().toLowerCase()
+        : undefined,
+  };
+
+  const hasPhoto = Boolean(seed.profilePhotoDataUrl);
+  if (!seed.fullName && !seed.alias && !seed.email && !seed.domain && !hasPhoto) {
+    return {
+      status: 400,
+      error: 'Provide at least one seed identifier (Full Name, Alias, Email, Domain, or Profile Photo).',
+    };
+  }
+
+  const mode: HybridSearchMode =
+    body.mode === 'fast' || body.mode === 'deep' ? body.mode : 'auto';
+  const queriesExecuted = buildSeedQueries(seed);
+  const primaryQuery =
+    queriesExecuted[0] ||
+    [seed.fullName, seed.alias, seed.email, seed.domain].filter(Boolean).join(' ') ||
+    'public profile lookup';
+
+  const activeSerpKey = resolveActiveSerpApiKey(req, body.clientSerpApiKey);
+  const activeSerperKey = resolveActiveSerperApiKey(req, body.clientSerperApiKey);
+  const activeSearxngUrl = resolveActiveSearxngUrl(req, body.clientSearxngUrl);
+  const providerMode = resolveSearchProviderMode(req, body.searchProvider);
+  const safeSearchOff = resolveSafeSearchOff(req, body.safeSearchOff);
+  const forceRefresh = Boolean(body.forceRefresh);
+  const aiClient = hasConfiguredGeminiKey() ? getGeminiClient() : null;
+
+  emit('search', 'active', 'Querying SearXNG, SerpApi / Serper & web indexes…');
+  // 1. Server-side dHash & two-tier cache check when a profile photo is supplied
+  const dHashHex = hasPhoto
+    ? seed.profilePhotoDHash || computeDeterministicDHash64(seed.profilePhotoDataUrl!)
       : null;
 
     const cacheStatusBefore = globalCacheManager.getStatus();
@@ -725,6 +977,11 @@ app.post('/api/search/person-trace', async (req: Request, res: Response) => {
         ? pivotDomain(domainPivotTarget).catch(() => undefined)
         : Promise.resolve(undefined);
 
+    const hasAnyPivotSeed = Boolean(seed.alias || seed.email || (domainPivotTarget && normalizeDomain(domainPivotTarget)));
+    if (hasAnyPivotSeed) {
+      emit('pivots', 'active', 'Checking GitHub, Reddit, HN, RDAP, Wayback & OpenPGP…');
+    }
+
     const [
       textOutcome,
       quickOutcome,
@@ -740,6 +997,13 @@ app.post('/api/search/person-trace', async (req: Request, res: Response) => {
       emailPivotTask,
       domainPivotTask,
     ]);
+
+    emit('search', 'done', 'Multi-engine web search complete');
+    emit(
+      'pivots',
+      hasAnyPivotSeed ? 'done' : 'skipped',
+      hasAnyPivotSeed ? 'Identifier pivots completed' : 'No alias, email, or domain provided'
+    );
 
     if (quickOutcome && Array.isArray(quickOutcome.results)) {
       enginesUsed.add(activeSearxngUrl ? 'SearXNG' : 'Public Web');
@@ -805,84 +1069,11 @@ app.post('/api/search/person-trace', async (req: Request, res: Response) => {
       }
     }
 
-    // 3. Dedicated gemini-2.5-flash Google Search grounding pass in auto/deep mode
-    let likelyIdentity =
-      seed.fullName || seed.alias || seed.email || seed.domain || 'Uploaded Profile Subject';
-    let confidenceLevel: 'High' | 'Medium' | 'Exploratory' =
-      hits.length >= 6 ? 'Medium' : 'Exploratory';
-    let summary =
-      hits.length > 0
-        ? `Collected ${hits.length} public web and/or visual match records across ${Array.from(enginesUsed).join(', ') || 'configured providers'}.`
-        : `No live matches returned for "${primaryQuery}". Ensure SEARXNG_URL, SERPAPI_KEY, SERPER_API_KEY, or GEMINI_API_KEY is configured, or try broadening your seed terms.`;
-    const suggestedQueries = new Set<string>(
-      queriesExecuted.length > 0 ? queriesExecuted : []
-    );
-
-    if (aiClient && mode !== 'fast' && queriesExecuted.length > 0) {
-      const prompt = [
-        'You are Person Trace, an open-source public-footprint research assistant.',
-        'Summarize only publicly available professional, creative, or web-indexed information matching these seed identifiers.',
-        'Do not speculate on private data (home addresses, SSNs, private phones). Be factual and concise (3-4 sentences).',
-        seed.fullName ? `Full Name: ${seed.fullName}` : '',
-        seed.alias ? `Alias / Username: ${seed.alias}` : '',
-        seed.email ? `Email: ${seed.email}` : '',
-        seed.domain ? `Domain: ${seed.domain}` : '',
-        `Observed hits (${hits.length}): ${hits
-          .slice(0, 6)
-          .map((h) => `${h.title} (${h.domain})`)
-          .join('; ')}`,
-      ]
-        .filter(Boolean)
-        .join('\n');
-
-      try {
-        const resp = await aiClient.models.generateContent({
-          model: 'gemini-2.5-flash',
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          config: {
-            tools: [{ googleSearch: {} }],
-          },
-        });
-        enginesUsed.add('gemini-2.5-flash (Google Search Grounding)');
-        const txt = (resp.text || '').trim();
-        if (txt) {
-          summary = txt;
-          confidenceLevel = hits.length >= 4 ? 'High' : 'Medium';
-        }
-        const candidates = (resp as { candidates?: Array<{ groundingMetadata?: { groundingChunks?: Array<{ web?: { uri?: string; title?: string } }> } }> }).candidates || [];
-        for (const chunk of candidates[0]?.groundingMetadata?.groundingChunks || []) {
-          const uri = chunk?.web?.uri;
-          if (!uri || !/^https?:\/\//i.test(uri)) continue;
-          const domain = extractDomain(uri);
-          const title = chunk?.web?.title || domain;
-          groundedLinks.push({ title, uri, domain });
-          pushHit({
-            title,
-            url: uri,
-            domain,
-            engine: 'gemini-2.5-flash',
-            snippet: 'Google Search grounding citation.',
-            isGrounded: true,
-          });
-        }
-      } catch {
-        // Fallback silently if grounding quota or key is limited
-        if (textOutcome?.report?.executiveSummary) {
-          summary = textOutcome.report.executiveSummary;
-        }
-      }
-    } else if (textOutcome?.report?.executiveSummary) {
-      summary = textOutcome.report.executiveSummary;
-      if (textOutcome.report.likelyTitle) {
-        likelyIdentity = textOutcome.report.likelyTitle;
-      }
+    if (abortSignal?.aborted) {
+      return { status: 499, aborted: true, error: 'Trace cancelled.' };
     }
 
-    if (seed.alias) suggestedQueries.add(`"${seed.alias}" github OR x OR reddit`);
-    if (seed.domain) suggestedQueries.add(`site:${seed.domain.replace(/^https?:\/\//i, '')}`);
-    if (seed.fullName && !seed.domain) suggestedQueries.add(`"${seed.fullName}" interview OR profile`);
-
-    // 4. Merge confirmed identifier pivots into corroborating raw sources before disambiguation
+    // 3. Merge confirmed identifier pivots immediately & resolve avatar before running Gemini
     const pivotSources = pivotBundleToDisambiguationSources({
       usernames: usernamePivotHits,
       email: emailPivotResult,
@@ -891,9 +1082,18 @@ app.post('/api/search/person-trace', async (req: Request, res: Response) => {
     if (usernamePivotHits.length > 0 || emailPivotResult || domainPivotResult) {
       enginesUsed.add('Identifier Pivoters (OSINT)');
     }
-    const existingRawUrls = new Set(
-      hits.map((h) => normalizeMatchUrl(h.url))
-    );
+    const existingRawUrls = new Set(hits.map((h) => normalizeMatchUrl(h.url)));
+    for (const ps of pivotSources) {
+      if (!existingRawUrls.has(normalizeMatchUrl(ps.url))) {
+        pushHit({
+          title: ps.title,
+          url: ps.url,
+          domain: ps.domain,
+          engine: 'Identifier Pivoter',
+          snippet: ps.snippet,
+        });
+      }
+    }
     const rawSourcesForDisambiguation: DisambiguatedSource[] = [
       ...pivotSources,
       ...hits
@@ -905,16 +1105,96 @@ app.post('/api/search/person-trace', async (req: Request, res: Response) => {
           domain: h.domain,
         })),
     ];
-    for (const ps of pivotSources) {
-      if (!existingRawUrls.has(normalizeMatchUrl(ps.url))) {
-        pushHit({
-          title: ps.title,
-          url: ps.url,
-          domain: ps.domain,
-          engine: 'Identifier Pivoter',
-          snippet: ps.snippet,
-        });
-      }
+
+    emit('avatar', 'active', 'Resolving public portrait & description…');
+    const resolvedAvatar = await resolveSubjectAvatar({
+      seed,
+      sources: rawSourcesForDisambiguation,
+      usernamePivots: usernamePivotHits,
+      emailPivot: emailPivotResult,
+    });
+    if (resolvedAvatar.source === 'wikipedia') {
+      enginesUsed.add('Wikipedia Summary API');
+      emit('avatar', 'done', 'Portrait loaded via Wikipedia');
+    } else if (resolvedAvatar.avatarUrl) {
+      emit('avatar', 'done', `Portrait loaded via ${resolvedAvatar.source || 'pivot'}`);
+    } else {
+      emit('avatar', 'done', 'No public portrait found (initials fallback)');
+    }
+
+    if (abortSignal?.aborted) {
+      return { status: 499, aborted: true, error: 'Trace cancelled.' };
+    }
+
+    const traceId = `pt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const createdAtIso = new Date().toISOString();
+    let likelyIdentity =
+      seed.fullName || seed.alias || seed.email || seed.domain || 'Uploaded Profile Subject';
+    let confidenceLevel: 'High' | 'Medium' | 'Exploratory' =
+      hits.length >= 6 ? 'Medium' : 'Exploratory';
+    const cleanFallbackSummary =
+      hits.length > 0
+        ? `Collected ${hits.length} public web records across ${Array.from(enginesUsed).join(', ') || 'configured providers'}. Top sources include ${hits
+            .slice(0, 4)
+            .map((h) => h.domain)
+            .filter(Boolean)
+            .join(', ')}.`
+        : `No live matches returned for "${primaryQuery}". Try broadening your seed identifiers or checking provider settings.`;
+    let summary = cleanFallbackSummary;
+    const suggestedQueries = new Set<string>(queriesExecuted.length > 0 ? queriesExecuted : []);
+    if (seed.alias) suggestedQueries.add(`"${seed.alias}" github OR x OR reddit`);
+    if (seed.domain) suggestedQueries.add(`site:${seed.domain.replace(/^https?:\/\//i, '')}`);
+    if (seed.fullName && !seed.domain) suggestedQueries.add(`"${seed.fullName}" interview OR profile`);
+
+    // Emit progressive partial dossier right away so hits, pivots, and portrait appear before Gemini finishes!
+    const preliminaryTimeline = extractTimelineEvents(
+      {
+        usernames: usernamePivotHits,
+        email: emailPivotResult,
+        domain: domainPivotResult,
+      },
+      { querySeed: primaryQuery, candidates: [], unassignedSources: rawSourcesForDisambiguation }
+    );
+    if (onPartial) {
+      onPartial({
+        id: traceId,
+        createdAt: createdAtIso,
+        mode,
+        seed: {
+          ...seed,
+          profilePhotoDHash: dHashHex || undefined,
+        },
+        queriesExecuted,
+        summary: hits.length > 0
+          ? `Preliminary hits ready (${hits.length} sources). Synthesizing overview & clustering candidate profiles…`
+          : summary,
+        likelyIdentity,
+        subjectDescription: resolvedAvatar.subjectDescription,
+        avatarUrl: resolvedAvatar.avatarUrl,
+        confidenceLevel: 'Exploratory',
+        suggestedQueries: Array.from(suggestedQueries).slice(0, 5),
+        hits: [...hits],
+        visualMatches: [...visualMatches],
+        groundedLinks: groundedLinks.slice(0, 20),
+        pivots: {
+          usernames: usernamePivotHits,
+          email: emailPivotResult,
+          domain: domainPivotResult,
+          timelineEvents: preliminaryTimeline,
+        },
+        dHashStatus: {
+          hasPhoto,
+          dHashHex,
+          localCacheHit: Boolean(body.localCacheHit),
+          localHammingDistance:
+            typeof body.localHammingDistance === 'number' ? body.localHammingDistance : null,
+          serverCacheHit,
+          serverHammingDistance,
+          serverCacheEntriesTotal: cacheStatusBefore.totalEntries,
+        },
+        enginesUsed: Array.from(enginesUsed),
+        elapsedMs: Date.now() - startedAtMs,
+      });
     }
 
     const pivotAvatarUrls = usernamePivotHits
@@ -941,14 +1221,153 @@ app.post('/api/search/person-trace', async (req: Request, res: Response) => {
             },
           ]
         : [];
-    const disambiguation = await disambiguateResults(
+
+    // 4. Run Gemini Grounded Synthesis AND Entity Disambiguation IN PARALLEL for lower latency
+    emit('synthesis', 'active', 'Synthesizing grounded overview…');
+    emit('disambiguate', 'active', 'Clustering candidate profiles & signals…');
+
+    const synthesisTask = (async () => {
+      if (aiClient && mode !== 'fast' && queriesExecuted.length > 0) {
+        const prompt = [
+          'You are Person Trace, an open-source public-footprint research assistant.',
+          'Summarize only publicly available professional, creative, or web-indexed information matching these seed identifiers.',
+          'Do not speculate on private data (home addresses, SSNs, private phones). Be factual and concise (3-4 sentences).',
+          seed.fullName ? `Full Name: ${seed.fullName}` : '',
+          seed.alias ? `Alias / Username: ${seed.alias}` : '',
+          seed.email ? `Email: ${seed.email}` : '',
+          seed.domain ? `Domain: ${seed.domain}` : '',
+          `Observed hits (${hits.length}): ${hits
+            .slice(0, 6)
+            .map((h) => `${h.title} (${h.domain})`)
+            .join('; ')}`,
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const synthesisModels = ['gemini-3.5-flash-lite', 'gemini-helium'];
+        let synthesisSucceeded = false;
+        for (const synthModel of synthesisModels) {
+          if (abortSignal?.aborted) break;
+          try {
+            const resp = await aiClient.models.generateContent({
+              model: synthModel,
+              contents: [{ role: 'user', parts: [{ text: prompt }] }],
+              config: {
+                tools: [{ googleSearch: {} }],
+              },
+            });
+            enginesUsed.add(`${synthModel} (Google Search Grounding)`);
+            const txt = (resp.text || '').trim();
+            if (txt && !isMisleadingConfigNotice(txt)) {
+              summary = txt;
+              confidenceLevel = hits.length >= 4 ? 'High' : 'Medium';
+            }
+            const candidates = (resp as { candidates?: Array<{ groundingMetadata?: { groundingChunks?: Array<{ web?: { uri?: string; title?: string } }> } }> }).candidates || [];
+            for (const chunk of candidates[0]?.groundingMetadata?.groundingChunks || []) {
+              const uri = chunk?.web?.uri;
+              if (!uri || !/^https?:\/\//i.test(uri)) continue;
+              const domain = extractDomain(uri);
+              const title = chunk?.web?.title || domain;
+              groundedLinks.push({ title, uri, domain });
+              pushHit({
+                title,
+                url: uri,
+                domain,
+                engine: synthModel,
+                snippet: 'Google Search grounding citation.',
+                isGrounded: true,
+              });
+            }
+            synthesisSucceeded = true;
+            break;
+          } catch {
+            // Try next backup model
+          }
+        }
+        if (
+          !synthesisSucceeded &&
+          textOutcome?.report?.executiveSummary &&
+          !isMisleadingConfigNotice(textOutcome.report.executiveSummary)
+        ) {
+          summary = textOutcome.report.executiveSummary;
+        }
+      } else if (
+        textOutcome?.report?.executiveSummary &&
+        !isMisleadingConfigNotice(textOutcome.report.executiveSummary)
+      ) {
+        summary = textOutcome.report.executiveSummary;
+        if (textOutcome.report.likelyTitle) {
+          likelyIdentity = textOutcome.report.likelyTitle;
+        }
+      }
+      emit('synthesis', 'done', `${hits.length} unique records synthesized`);
+    })();
+
+    const disambiguationTask = disambiguateResults(
       seed,
       rawSourcesForDisambiguation,
       avatarClusters,
       { aiClient }
+    ).then((resDisamb) => {
+      if (resDisamb.disambiguationMode === 'deterministic_fallback') {
+        enginesUsed.add('Entity Disambiguation (Deterministic Fallback)');
+        emit('disambiguate', 'done', `${resDisamb.candidates.length} candidate(s) via fallback`);
+      } else if (aiClient && resDisamb.candidates.length > 0) {
+        enginesUsed.add(
+          `Entity Disambiguation (${resDisamb.disambiguationModel || 'gemini-3.5-flash-lite'})`
+        );
+        emit(
+          'disambiguate',
+          'done',
+          `${resDisamb.candidates.length} candidate(s) via ${resDisamb.disambiguationModel || 'gemini-3.5-flash-lite'}`
+        );
+      } else {
+        emit('disambiguate', 'done', `${resDisamb.candidates.length} candidate(s)`);
+      }
+      return resDisamb;
+    });
+
+    const [, disambiguation] = await Promise.all([synthesisTask, disambiguationTask]);
+
+    if (abortSignal?.aborted) {
+      return { status: 499, aborted: true, error: 'Trace cancelled.' };
+    }
+
+    // Attach resolved avatarUrl & subjectDescription onto matching candidate profiles
+    const wikiSourceUrls = new Set(
+      rawSourcesForDisambiguation
+        .filter((s) => /wikipedia\.org\/wiki\//i.test(s.url))
+        .map((s) => normalizeMatchUrl(s.url))
     );
-    if (aiClient && disambiguation.candidates.length > 0) {
-      enginesUsed.add('Entity Disambiguation (gemini-2.5-flash)');
+    const totalCandidates = disambiguation.candidates.length;
+    for (const candidate of disambiguation.candidates) {
+      const candidateHasWiki = candidate.sources.some((s) =>
+        wikiSourceUrls.has(normalizeMatchUrl(s.url))
+      );
+      const candidateExistingAvatar =
+        sanitizeHttpAvatarUrl(candidate.avatarUrl) ||
+        candidate.avatarUrls.map((u) => sanitizeHttpAvatarUrl(u)).find(Boolean);
+      const shouldUseResolvedAvatar =
+        Boolean(resolvedAvatar.avatarUrl) &&
+        (totalCandidates === 1 ||
+          (resolvedAvatar.source === 'wikipedia' && candidateHasWiki) ||
+          (resolvedAvatar.avatarUrl ? candidate.avatarUrls.includes(resolvedAvatar.avatarUrl) : false));
+
+      if (shouldUseResolvedAvatar && resolvedAvatar.avatarUrl) {
+        candidate.avatarUrl = resolvedAvatar.avatarUrl;
+        if (!candidate.avatarUrls.includes(resolvedAvatar.avatarUrl)) {
+          candidate.avatarUrls = [resolvedAvatar.avatarUrl, ...candidate.avatarUrls].slice(0, 6);
+        }
+      } else if (candidateExistingAvatar) {
+        candidate.avatarUrl = candidateExistingAvatar;
+      }
+
+      if (
+        resolvedAvatar.subjectDescription &&
+        (totalCandidates === 1 || candidateHasWiki)
+      ) {
+        candidate.subjectDescription = resolvedAvatar.subjectDescription;
+      }
     }
 
     const timelineEvents = extractTimelineEvents(
@@ -983,8 +1402,8 @@ app.post('/api/search/person-trace', async (req: Request, res: Response) => {
     }
 
     const bundle: PersonTraceResultBundle = {
-      id: `pt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      createdAt: new Date().toISOString(),
+      id: traceId,
+      createdAt: createdAtIso,
       mode,
       seed: {
         ...seed,
@@ -993,6 +1412,8 @@ app.post('/api/search/person-trace', async (req: Request, res: Response) => {
       queriesExecuted,
       summary,
       likelyIdentity,
+      subjectDescription: resolvedAvatar.subjectDescription,
+      avatarUrl: resolvedAvatar.avatarUrl,
       confidenceLevel,
       suggestedQueries: Array.from(suggestedQueries).slice(0, 5),
       hits,
@@ -1014,11 +1435,72 @@ app.post('/api/search/person-trace', async (req: Request, res: Response) => {
       elapsedMs: Date.now() - startedAtMs,
     };
 
-    res.json(bundle);
+  return { status: 200, bundle };
+}
+
+app.post('/api/search/person-trace', async (req: Request, res: Response) => {
+  try {
+    const outcome = await executePersonTracePipeline(req, (req.body || {}) as PersonTraceRequestBody);
+    if (outcome.error || !outcome.bundle) {
+      res.status(outcome.status).json({ error: outcome.error || 'Trace failed.' });
+      return;
+    }
+    res.json(outcome.bundle);
   } catch (err: unknown) {
     res.status(500).json({
       error: sanitizeServerErrorMessage(err instanceof Error ? err.message : ''),
     });
+  }
+});
+
+app.post('/api/search/person-trace/stream', async (req: Request, res: Response) => {
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  let clientClosed = false;
+  const abortController = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      clientClosed = true;
+      abortController.abort();
+    }
+  });
+
+  const sendEvent = (eventName: string, payload: unknown) => {
+    if (clientClosed || abortController.signal.aborted) return;
+    res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+  };
+
+  try {
+    const outcome = await executePersonTracePipeline(
+      req,
+      (req.body || {}) as PersonTraceRequestBody,
+      (stageEvent) => sendEvent('stage', stageEvent),
+      (partialBundle) => sendEvent('partial', partialBundle),
+      abortController.signal
+    );
+    if (outcome.aborted || clientClosed) {
+      return;
+    }
+    if (outcome.error || !outcome.bundle) {
+      sendEvent('error', { error: outcome.error || 'Trace failed.', status: outcome.status });
+    } else {
+      sendEvent('result', outcome.bundle);
+    }
+  } catch (err: unknown) {
+    if (!clientClosed) {
+      sendEvent('error', {
+        error: sanitizeServerErrorMessage(err instanceof Error ? err.message : ''),
+        status: 500,
+      });
+    }
+  } finally {
+    if (!clientClosed) {
+      res.end();
+    }
   }
 });
 

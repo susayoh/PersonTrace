@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   CheckCircle2,
   Database,
   Globe,
+  Loader2,
   Lock,
   RefreshCw,
   Settings,
@@ -25,10 +27,13 @@ export interface SettingsDrawerProps {
 
 type SettingsTab = 'general' | 'cache' | 'dossier';
 
+const DEFAULT_AUTO_SEARXNG_URL = 'https://my-searxng-w0oz.onrender.com';
+
 interface ServerConfigStatus {
   hasServerSerpApiKey?: boolean;
   hasServerSerperKey?: boolean;
   hasServerSearxngUrl?: boolean;
+  searxngConfigured?: boolean;
   hasGeminiKey?: boolean;
   searxngUrl?: string;
 }
@@ -48,6 +53,18 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
     ok?: boolean;
     message?: string;
   }>({ busy: false });
+  const [healthState, setHealthState] = useState<{
+    busy: boolean;
+    checkedAt?: string;
+    totalElapsedMs?: number;
+    checks: Array<{
+      id: string;
+      label: string;
+      status: 'ok' | 'unconfigured' | 'error';
+      latencyMs: number;
+      detail: string;
+    }>;
+  }>({ busy: false, checks: [] });
 
   const [cacheStatus, setCacheStatus] = useState<CacheStatusResponse | null>(null);
   const [cacheImportMode, setCacheImportMode] = useState<CacheImportMode>('merge');
@@ -58,9 +75,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   const [isCacheBusy, setIsCacheBusy] = useState(false);
   const cacheFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const activeAutoSearxngUrl = serverStatus?.searxngUrl || DEFAULT_AUTO_SEARXNG_URL;
+
   useEffect(() => {
-    setSearxngDraft(searxngUrl);
-  }, [searxngUrl]);
+    setSearxngDraft(searxngUrl || activeAutoSearxngUrl);
+  }, [searxngUrl, activeAutoSearxngUrl]);
 
   const refreshServerStatus = useCallback(async () => {
     try {
@@ -116,7 +135,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         setSearxngTestState({
           busy: false,
           ok: true,
-          message: 'Cleared custom SearXNG URL. Using server default or public web fallback.',
+          message: `Reset to auto SearXNG (${DEFAULT_AUTO_SEARXNG_URL}).`,
         });
         void refreshServerStatus();
         return;
@@ -152,6 +171,40 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
         ok: false,
         message: 'Network error while testing SearXNG.',
       });
+    }
+  };
+
+  const handleRunProviderHealth = async (probeLlm = true) => {
+    setHealthState((prev) => ({ ...prev, busy: true }));
+    try {
+      const resp = await fetch('/api/health/providers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientSearxngUrl: searxngUrl || undefined,
+          probeLlm,
+        }),
+      });
+      if (!resp.ok) throw new Error('Health check failed');
+      const data = (await resp.json()) as {
+        checkedAt?: string;
+        totalElapsedMs?: number;
+        checks?: Array<{
+          id: string;
+          label: string;
+          status: 'ok' | 'unconfigured' | 'error';
+          latencyMs: number;
+          detail: string;
+        }>;
+      };
+      setHealthState({
+        busy: false,
+        checkedAt: data.checkedAt,
+        totalElapsedMs: data.totalElapsedMs,
+        checks: Array.isArray(data.checks) ? data.checks : [],
+      });
+    } catch {
+      setHealthState((prev) => ({ ...prev, busy: false }));
     }
   };
 
@@ -313,7 +366,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     { label: 'Gemini Grounding', ok: Boolean(serverStatus?.hasGeminiKey) },
                     { label: 'SerpApi Lens', ok: Boolean(serverStatus?.hasServerSerpApiKey) },
                     { label: 'Serper.dev', ok: Boolean(serverStatus?.hasServerSerperKey) },
-                    { label: 'SearXNG', ok: Boolean(serverStatus?.hasServerSearxngUrl || searxngUrl) },
+                    {
+                      label: 'SearXNG',
+                      ok: Boolean(
+                        serverStatus?.searxngConfigured ||
+                          serverStatus?.hasServerSearxngUrl ||
+                          searxngUrl ||
+                          serverStatus?.searxngUrl
+                      ),
+                    },
                   ].map((item) => (
                     <div
                       key={item.label}
@@ -330,20 +391,93 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 </div>
               </div>
 
+              <div
+                data-testid="provider-health-panel"
+                className="p-3.5 rounded-md bg-[#141311] border border-[#2A2824] space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-[#A6A29A]">
+                    <Activity className="w-3.5 h-3.5 text-[#D97757]" />
+                    Provider Speed &amp; Health Check
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="run-provider-health-btn"
+                    disabled={healthState.busy}
+                    onClick={() => void handleRunProviderHealth(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#22211E] hover:bg-[#2C2A26] border border-[#312F2B] text-[10px] font-mono text-[#ECEAE4] cursor-pointer disabled:opacity-50"
+                  >
+                    {healthState.busy ? (
+                      <Loader2 className="w-3 h-3 animate-spin text-[#D97757]" />
+                    ) : (
+                      <Activity className="w-3 h-3 text-[#D97757]" />
+                    )}
+                    {healthState.busy ? 'Checking…' : 'Test All Providers'}
+                  </button>
+                </div>
+
+                {healthState.checks.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono">
+                    {healthState.checks.map((c) => (
+                      <div
+                        key={c.id}
+                        data-testid={`health-row-${c.id}`}
+                        className="px-2.5 py-2 rounded bg-[#1A1917] border border-[#312F2B] flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[#ECEAE4] truncate">{c.label}</div>
+                          <div className="text-[9.5px] text-[#8E8A82] truncate">{c.detail}</div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {c.latencyMs > 0 && (
+                            <span className="text-[10px] text-[#A6A29A]">{c.latencyMs}ms</span>
+                          )}
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[9px] uppercase ${
+                              c.status === 'ok'
+                                ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
+                                : c.status === 'error'
+                                  ? 'bg-rose-950/50 border-rose-500/40 text-rose-300'
+                                  : 'bg-[#141311] border-[#312F2B] text-[#8E8A82]'
+                            }`}
+                          >
+                            {c.status}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[10px] font-mono text-[#8E8A82]">
+                    Benchmarks live latency for SearXNG, SerpApi, RDAP, Wayback Archive, and Gemini API without exposing keys.
+                  </p>
+                )}
+                {typeof healthState.totalElapsedMs === 'number' && healthState.checks.length > 0 && (
+                  <div className="text-[9.5px] font-mono text-[#6E6A63] text-right">
+                    Completed in {healthState.totalElapsedMs}ms
+                  </div>
+                )}
+              </div>
+
               <div className="p-3.5 rounded-md bg-[#141311] border border-[#2A2824] space-y-2">
-                <label
-                  htmlFor="searxng-url-input"
-                  className="block text-[11px] font-mono uppercase tracking-wider text-[#A6A29A]"
-                >
-                  Custom SearXNG Instance URL (Optional)
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="searxng-url-input"
+                    className="block text-[11px] font-mono uppercase tracking-wider text-[#A6A29A]"
+                  >
+                    SearXNG Instance URL
+                  </label>
+                  <span className="text-[10px] font-mono text-[#8E8A82]">
+                    {searxngUrl ? 'Custom override active' : 'Auto default active'}
+                  </span>
+                </div>
                 <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     id="searxng-url-input"
                     type="url"
                     value={searxngDraft}
                     onChange={(e) => setSearxngDraft(e.target.value)}
-                    placeholder="https://searx.example.org"
+                    placeholder={activeAutoSearxngUrl}
                     className="flex-1 px-3 py-2 rounded bg-[#1A1917] border border-[#312F2B] text-xs font-mono text-[#ECEAE4] placeholder-[#6E6A63] focus:outline-none focus:border-[#D97757]"
                   />
                   <button
@@ -355,6 +489,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     {searxngTestState.busy ? 'Testing…' : 'Save & Test'}
                   </button>
                 </div>
+                <p className="text-[10px] font-mono text-[#8E8A82]">
+                  Clear and save to revert to auto SearXNG ({DEFAULT_AUTO_SEARXNG_URL}).
+                </p>
                 {searxngTestState.message && (
                   <p
                     className={`text-[11px] font-mono ${

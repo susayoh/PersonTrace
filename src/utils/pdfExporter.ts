@@ -6,6 +6,99 @@ import type {
   SnapshotDiff,
 } from '../types/persontrace';
 import { buildPersonDossierMarkdown } from './searchHelpers';
+import { normalizeSourceUrlKey } from './caseNotesStore';
+import { classifySourceCategory } from './entityExtractors';
+
+export interface DossierExportOptions {
+  investigatorNotes?: string;
+  hiddenUrls?: string[];
+  avatarDataUrl?: string | null;
+  timelineChartDataUrl?: string | null;
+  graphChartDataUrl?: string | null;
+}
+
+async function captureSvgElementAsPngDataUrl(selector: string): Promise<string | null> {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return null;
+  const svgEl = document.querySelector(selector) as SVGSVGElement | null;
+  if (!svgEl) return null;
+  try {
+    const viewBox = svgEl.getAttribute('viewBox');
+    let w = 640;
+    let h = 220;
+    if (viewBox) {
+      const parts = viewBox.split(/[\s,]+/).map(Number);
+      if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+        w = parts[2];
+        h = parts[3];
+      }
+    } else {
+      const rect = svgEl.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        w = Math.round(rect.width);
+        h = Math.round(rect.height);
+      }
+    }
+
+    const clone = svgEl.cloneNode(true) as SVGSVGElement;
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.setAttribute('width', String(w));
+    clone.setAttribute('height', String(h));
+
+    const serializer = new XMLSerializer();
+    const svgString = serializer.serializeToString(clone);
+    const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+    const blobUrl = URL.createObjectURL(svgBlob);
+
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('SVG rasterize failed'));
+        el.src = blobUrl;
+      });
+      const scale = 2;
+      const canvas = document.createElement('canvas');
+      canvas.width = w * scale;
+      canvas.height = h * scale;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.fillStyle = '#141311';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.scale(scale, scale);
+      ctx.drawImage(img, 0, 0, w, h);
+      return canvas.toDataURL('image/png');
+    } finally {
+      URL.revokeObjectURL(blobUrl);
+    }
+  } catch {
+    return null;
+  }
+}
+
+async function fetchAvatarAsDataUrl(rawUrl?: string | null): Promise<string | null> {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  if (rawUrl.startsWith('data:image/')) return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  } catch {
+    return null;
+  }
+  try {
+    const resp = await fetch(`/api/avatar-proxy?url=${encodeURIComponent(rawUrl)}`);
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    if (!blob.type.startsWith('image/') || blob.size > 2 * 1024 * 1024) return null;
+    return await new Promise<string | null>((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
 
 function buildDossierSlug(
   bundle: PersonTraceResultBundle,
@@ -31,7 +124,8 @@ function buildDossierSlug(
 function createPersonTracePdfDoc(
   bundle: PersonTraceResultBundle,
   selectedCandidate?: CandidateProfile,
-  snapshotDiff?: SnapshotDiff
+  snapshotDiff?: SnapshotDiff,
+  exportOptions?: DossierExportOptions
 ): jsPDF {
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -124,19 +218,29 @@ function createPersonTracePdfDoc(
   );
   cursorY += 34;
 
-  // Seed / Candidate Identity card + optional profile photo
-  const photoData = bundle.seed.profilePhotoDataUrl;
+  // Seed / Candidate Identity card + embedded portrait (uploaded or resolved via proxy)
+  const hiddenSet = new Set(
+    (exportOptions?.hiddenUrls || []).map(normalizeSourceUrlKey).filter(Boolean)
+  );
+  const photoData =
+    exportOptions?.avatarDataUrl ||
+    bundle.seed.profilePhotoDataUrl ||
+    null;
   const hasEmbedPhoto = Boolean(photoData && photoData.startsWith('data:image/'));
+  const descLine =
+    selectedCandidate?.subjectDescription || bundle.subjectDescription || '';
   const identityLines = selectedCandidate
     ? [
         `Candidate: ${selectedCandidate.label}`,
-        `Confidence: ${selectedCandidate.confidence}% (${selectedCandidate.sources.length} verified sources)`,
+        ...(descLine ? [`Description: ${descLine}`] : []),
+        `Confidence: ${selectedCandidate.confidence}% (${selectedCandidate.sources.filter((s) => !hiddenSet.has(normalizeSourceUrlKey(s.url))).length} curated sources)`,
         `Roles: ${selectedCandidate.roles.join(', ') || '—'}`,
         `Locations: ${selectedCandidate.locations.join(', ') || '—'}`,
         `Usernames: ${selectedCandidate.usernames.join(', ') || '—'}`,
       ]
     : [
         `Full Name: ${bundle.seed.fullName || '—'}`,
+        ...(descLine ? [`Description: ${descLine}`] : []),
         `Alias / Username: ${bundle.seed.alias || '—'}`,
         `Email: ${bundle.seed.email || '—'}`,
         `Domain: ${bundle.seed.domain || '—'}`,
@@ -144,7 +248,7 @@ function createPersonTracePdfDoc(
           ? `dHash (64-bit): ${bundle.dHashStatus.dHashHex || 'n/a'}  |  Local Cache: ${bundle.dHashStatus.localCacheHit ? `HIT (dist ${bundle.dHashStatus.localHammingDistance ?? 0})` : 'MISS'}  |  Server Cache: ${bundle.dHashStatus.serverCacheHit ? `HIT (dist ${bundle.dHashStatus.serverHammingDistance ?? 0})` : 'MISS'}`
           : 'Profile Photo: None uploaded',
       ];
-  const cardH = Math.max(hasEmbedPhoto ? 104 : 84, identityLines.length * 15 + 22);
+  const cardH = Math.max(hasEmbedPhoto ? 104 : 84, identityLines.length * 14.5 + 22);
 
   doc.setFillColor(248, 246, 241);
   doc.setDrawColor(218, 214, 206);
@@ -163,18 +267,53 @@ function createPersonTracePdfDoc(
     } catch {
       textX = marginX + 12;
     }
+  } else {
+    // Clean initials monogram tile fallback
+    const initials = subjectLabel
+      .split(/[—–|]/)[0]
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((p) => p[0] || '')
+      .join('')
+      .toUpperCase() || 'PT';
+    doc.setFillColor(26, 25, 23);
+    doc.roundedRect(marginX + 10, cursorY + 10, 60, 60, 5, 5, 'F');
+    doc.setTextColor(217, 119, 87);
+    doc.setFont('times', 'bold');
+    doc.setFontSize(22);
+    doc.text(initials, marginX + 40, cursorY + 47, { align: 'center' });
+    textX = marginX + 84;
   }
 
   doc.setFont('courier', 'normal');
-  doc.setFontSize(8.4);
+  doc.setFontSize(8.2);
   doc.setTextColor(40, 38, 35);
-  let lineY = cursorY + 20;
+  let lineY = cursorY + 19;
   for (const s of identityLines) {
     const wrapped: string[] = doc.splitTextToSize(s, maxWidth - (textX - marginX) - 10);
     doc.text(wrapped[0] || s, textX, lineY);
-    lineY += 15;
+    lineY += 14.5;
   }
-  cursorY += cardH + 18;
+  cursorY += cardH + 16;
+
+  // Investigator Notes (when present)
+  const cleanNotes = (exportOptions?.investigatorNotes || '').trim();
+  if (cleanNotes) {
+    drawSection('Investigator Notes');
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.2);
+    doc.setTextColor(45, 42, 39);
+    const noteLines: string[] = doc.splitTextToSize(cleanNotes, maxWidth - 16);
+    const noteH = noteLines.length * 12.5 + 14;
+    ensureSpace(noteH + 6, 'Investigator Notes');
+    doc.setFillColor(251, 248, 242);
+    doc.setDrawColor(217, 119, 87);
+    doc.setLineWidth(0.5);
+    doc.roundedRect(marginX, cursorY - 8, maxWidth, noteH, 3, 3, 'FD');
+    doc.text(noteLines, marginX + 8, cursorY + 4);
+    cursorY += noteH + 10;
+  }
 
   // Synthesis
   drawSection(selectedCandidate ? 'Candidate Summary' : 'Executive Synthesis');
@@ -246,13 +385,13 @@ function createPersonTracePdfDoc(
       if (bundle.pivots.email) {
         const e = bundle.pivots.email;
         pivotLines.push(
-          `[Email] ${e.email}  |  Gravatar: ${e.gravatarFound ? 'FOUND' : 'NONE'}  |  Provider: ${e.providerHint || 'Unknown'}${e.disposableLikely ? '  |  DISPOSABLE LIKELY' : ''}`
+          `[Email] ${e.email}  |  Gravatar: ${e.gravatarFound ? 'FOUND' : 'NONE'}  |  OpenPGP: ${e.pgpKeyFound ? `FOUND${e.pgpFingerprint ? ` (${e.pgpFingerprint.slice(-8)})` : ''}` : 'NONE'}  |  Provider: ${e.providerHint || 'Unknown'}${e.disposableLikely ? '  |  DISPOSABLE LIKELY' : ''}`
         );
       }
       if (bundle.pivots.domain) {
         const d = bundle.pivots.domain;
         pivotLines.push(
-          `[Domain] ${d.domain}${d.rdapCreatedAt ? `  |  Registered ${d.rdapCreatedAt.slice(0, 10)}` : ''}${d.rdapRegistrar ? `  |  Registrar: ${d.rdapRegistrar}` : ''}${d.resolvedIps.length > 0 ? `  |  IPs: ${d.resolvedIps.slice(0, 3).join(', ')}` : ''}`
+          `[Domain] ${d.domain}${d.rdapCreatedAt ? `  |  Registered ${d.rdapCreatedAt.slice(0, 10)}` : ''}${d.wayback?.earliestArchiveDate ? `  |  Wayback ${d.wayback.earliestArchiveDate}` : ''}${d.rdapRegistrar ? `  |  Registrar: ${d.rdapRegistrar}` : ''}${d.resolvedIps.length > 0 ? `  |  IPs: ${d.resolvedIps.slice(0, 3).join(', ')}` : ''}`
         );
       }
       for (const pl of pivotLines) {
@@ -270,6 +409,50 @@ function createPersonTracePdfDoc(
         cursorY += boxH + 4;
       }
       cursorY += 6;
+    }
+
+    // Visual Charts (embedded PNG snapshots of active D3 SVG visualizations)
+    if (exportOptions?.timelineChartDataUrl || exportOptions?.graphChartDataUrl) {
+      if (exportOptions.timelineChartDataUrl) {
+        const chartH = 140;
+        ensureSpace(chartH + 34, 'Visual Chronology Chart');
+        drawSection('Chronological Timeline Chart');
+        try {
+          doc.addImage(
+            exportOptions.timelineChartDataUrl,
+            'PNG',
+            marginX,
+            cursorY - 4,
+            maxWidth,
+            chartH,
+            undefined,
+            'FAST'
+          );
+          cursorY += chartH + 10;
+        } catch {
+          // skip malformed image gracefully
+        }
+      }
+      if (exportOptions.graphChartDataUrl) {
+        const chartH = 215;
+        ensureSpace(chartH + 34, 'Entity Relationship Graph');
+        drawSection('Entity Relationship Graph');
+        try {
+          doc.addImage(
+            exportOptions.graphChartDataUrl,
+            'PNG',
+            marginX,
+            cursorY - 4,
+            maxWidth,
+            chartH,
+            undefined,
+            'FAST'
+          );
+          cursorY += chartH + 10;
+        } catch {
+          // skip malformed image gracefully
+        }
+      }
     }
 
     // Chronological Timeline Table
@@ -362,117 +545,104 @@ function createPersonTracePdfDoc(
     cursorY += 8;
   }
 
-  // Sources / Hits list
-  if (selectedCandidate) {
-    drawSection(`Verified Candidate Sources (${selectedCandidate.sources.length})`);
-    if (selectedCandidate.sources.length === 0) {
-      doc.setFont('helvetica', 'italic');
-      doc.setFontSize(9);
-      doc.setTextColor(115, 110, 102);
-      doc.text('No verified sources linked to this candidate.', marginX, cursorY);
-      cursorY += 18;
-    } else {
-      selectedCandidate.sources.forEach((src, idx) => {
-        const titleLines: string[] = doc.splitTextToSize(`${idx + 1}. ${src.title}`, maxWidth - 20);
-        const urlLines: string[] = doc.splitTextToSize(src.url, maxWidth - 20);
-        const snippetLines: string[] = src.snippet
-          ? doc.splitTextToSize(src.snippet.slice(0, 280), maxWidth - 20)
-          : [];
-        const boxH =
-          22 + titleLines.length * 11.5 + urlLines.length * 10 + snippetLines.length * 10.5 + 8;
-        ensureSpace(boxH + 8, 'Section 2 · Verified Candidate Sources');
+  // Clean Evidence Table (excludes hidden/noisy URLs)
+  const rawEvidenceRows = selectedCandidate
+    ? selectedCandidate.sources
+        .filter((s) => !hiddenSet.has(normalizeSourceUrlKey(s.url)))
+        .map((s) => ({
+          title: s.title,
+          domain: s.domain,
+          category: classifySourceCategory(s.url, s.domain),
+          url: s.url,
+          snippet: s.snippet,
+        }))
+    : bundle.hits
+        .filter((h) => !hiddenSet.has(normalizeSourceUrlKey(h.url)))
+        .map((h) => ({
+          title: h.title,
+          domain: h.domain,
+          category: classifySourceCategory(h.url, h.domain),
+          url: h.url,
+          snippet: h.snippet,
+        }));
 
-        doc.setFillColor(249, 248, 245);
-        doc.setDrawColor(220, 215, 206);
-        doc.setLineWidth(0.6);
-        doc.roundedRect(marginX, cursorY, maxWidth, boxH, 3, 3, 'FD');
+  drawSection(
+    selectedCandidate
+      ? `Evidence Table · Candidate Sources (${rawEvidenceRows.length})`
+      : `Evidence Table · Matched Sources (${rawEvidenceRows.length})`
+  );
 
-        doc.setFont('courier', 'bold');
-        doc.setFontSize(7.8);
-        doc.setTextColor(180, 88, 58);
-        doc.text(
-          `${src.domain.toUpperCase()}  ·  VERIFIED FOR CANDIDATE`,
-          marginX + 10,
-          cursorY + 13
-        );
-
-        let y = cursorY + 26;
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(9.5);
-        doc.setTextColor(26, 25, 23);
-        doc.text(titleLines, marginX + 10, y);
-        y += titleLines.length * 11.5;
-
-        doc.setFont('courier', 'normal');
-        doc.setFontSize(7.8);
-        doc.setTextColor(92, 87, 80);
-        doc.text(urlLines, marginX + 10, y);
-        y += urlLines.length * 10 + 2;
-
-        if (snippetLines.length > 0) {
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(8.4);
-          doc.setTextColor(58, 55, 50);
-          doc.text(snippetLines, marginX + 10, y);
-        }
-        cursorY += boxH + 7;
-      });
-    }
+  if (rawEvidenceRows.length === 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(9);
+    doc.setTextColor(115, 110, 102);
+    doc.text('No visible evidence records to include (all items filtered or empty).', marginX, cursorY);
+    cursorY += 18;
   } else {
-    drawSection(`Matched URLs & Search Hits (${bundle.hits.length})`);
-    if (bundle.hits.length === 0) {
-      doc.setFont('helvetica', 'italic');
-      doc.setFontSize(9);
-      doc.setTextColor(115, 110, 102);
-      doc.text('No search or grounding hits were recorded in this run.', marginX, cursorY);
-      cursorY += 18;
-    } else {
-      bundle.hits.forEach((hit, idx) => {
-        const titleLines: string[] = doc.splitTextToSize(`${idx + 1}. ${hit.title}`, maxWidth - 20);
-        const urlLines: string[] = doc.splitTextToSize(hit.url, maxWidth - 20);
-        const snippetLines: string[] = hit.snippet
-          ? doc.splitTextToSize(hit.snippet.slice(0, 280), maxWidth - 20)
-          : [];
-        const boxH =
-          22 + titleLines.length * 11.5 + urlLines.length * 10 + snippetLines.length * 10.5 + 8;
-        ensureSpace(boxH + 8, 'Section 2 · Matched URLs & Raw Hits');
+    const colIdxW = 22;
+    const colDomW = 104;
+    const colCatW = 86;
+    const colMainW = maxWidth - colIdxW - colDomW - colCatW;
 
+    const drawEvidenceHeader = () => {
+      doc.setFillColor(232, 228, 220);
+      doc.rect(marginX, cursorY - 9, maxWidth, 18, 'F');
+      doc.setFont('courier', 'bold');
+      doc.setFontSize(7.4);
+      doc.setTextColor(45, 42, 39);
+      doc.text('#', marginX + 5, cursorY + 3);
+      doc.text('SOURCE / URL', marginX + colIdxW + 4, cursorY + 3);
+      doc.text('DOMAIN', marginX + colIdxW + colMainW + 4, cursorY + 3);
+      doc.text('CATEGORY', marginX + colIdxW + colMainW + colDomW + 4, cursorY + 3);
+      cursorY += 15;
+    };
+
+    ensureSpace(32, 'Section 2 · Evidence Table');
+    drawEvidenceHeader();
+
+    rawEvidenceRows.forEach((row, idx) => {
+      const titleLines: string[] = doc.splitTextToSize(row.title.slice(0, 120), colMainW - 8);
+      const urlLines: string[] = doc.splitTextToSize(row.url.slice(0, 110), colMainW - 8);
+      const rowH = Math.max(24, titleLines.length * 9.5 + urlLines.length * 8 + 9);
+      if (cursorY + rowH > pageHeight - 54) {
+        doc.addPage();
+        drawHeader('Section 2 · Evidence Table (Continued)');
+        drawEvidenceHeader();
+      }
+      if (idx % 2 === 1) {
         doc.setFillColor(249, 248, 245);
-        doc.setDrawColor(220, 215, 206);
-        doc.setLineWidth(0.6);
-        doc.roundedRect(marginX, cursorY, maxWidth, boxH, 3, 3, 'FD');
+        doc.rect(marginX, cursorY - 6, maxWidth, rowH, 'F');
+      }
+      doc.setDrawColor(225, 221, 214);
+      doc.setLineWidth(0.35);
+      doc.line(marginX, cursorY + rowH - 6, pageWidth - marginX, cursorY + rowH - 6);
 
-        doc.setFont('courier', 'bold');
-        doc.setFontSize(7.8);
-        doc.setTextColor(180, 88, 58);
-        doc.text(
-          `${hit.platform.toUpperCase()}  ·  ${hit.domain}  ·  ${hit.engine}${hit.isGrounded ? '  ·  GROUNDED' : ''}`,
-          marginX + 10,
-          cursorY + 13
-        );
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(7.4);
+      doc.setTextColor(92, 87, 80);
+      doc.text(String(idx + 1), marginX + 5, cursorY + 4);
 
-        let y = cursorY + 26;
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(9.5);
-        doc.setTextColor(26, 25, 23);
-        doc.text(titleLines, marginX + 10, y);
-        y += titleLines.length * 11.5;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.setTextColor(26, 25, 23);
+      doc.text(titleLines, marginX + colIdxW + 4, cursorY + 4);
 
-        doc.setFont('courier', 'normal');
-        doc.setFontSize(7.8);
-        doc.setTextColor(92, 87, 80);
-        doc.text(urlLines, marginX + 10, y);
-        y += urlLines.length * 10 + 2;
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(6.6);
+      doc.setTextColor(115, 110, 102);
+      doc.text(urlLines, marginX + colIdxW + 4, cursorY + 4 + titleLines.length * 9.5);
 
-        if (snippetLines.length > 0) {
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(8.4);
-          doc.setTextColor(58, 55, 50);
-          doc.text(snippetLines, marginX + 10, y);
-        }
-        cursorY += boxH + 7;
-      });
-    }
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(7.2);
+      doc.setTextColor(45, 42, 39);
+      doc.text(row.domain.slice(0, 22), marginX + colIdxW + colMainW + 4, cursorY + 4);
+
+      doc.setTextColor(154, 78, 52);
+      doc.text(row.category.slice(0, 17), marginX + colIdxW + colMainW + colDomW + 4, cursorY + 4);
+
+      cursorY += rowH;
+    });
+    cursorY += 8;
   }
 
   // Page footers
@@ -498,14 +668,35 @@ function createPersonTracePdfDoc(
 
 /**
  * Generates and downloads a Person Trace Subject Dossier PDF via jsPDF.
- * When selectedCandidate is provided, focuses the dossier on that candidate.
+ * Attempts to embed the resolved portrait via the SSRF-safe /api/avatar-proxy endpoint.
  */
-export function exportPersonTracePdf(
+export async function exportPersonTracePdf(
   bundle: PersonTraceResultBundle,
   selectedCandidate?: CandidateProfile,
-  snapshotDiff?: SnapshotDiff
-): string {
-  const doc = createPersonTracePdfDoc(bundle, selectedCandidate, snapshotDiff);
+  snapshotDiff?: SnapshotDiff,
+  options?: DossierExportOptions
+): Promise<string> {
+  const remoteAvatar =
+    options?.avatarDataUrl ||
+    bundle.seed.profilePhotoDataUrl ||
+    selectedCandidate?.avatarUrl ||
+    bundle.avatarUrl ||
+    null;
+  const [resolvedDataUrl, capturedTimeline, capturedGraph] = await Promise.all([
+    fetchAvatarAsDataUrl(remoteAvatar),
+    options?.timelineChartDataUrl !== undefined
+      ? Promise.resolve(options.timelineChartDataUrl)
+      : captureSvgElementAsPngDataUrl('[data-testid="chronology-timeline-chart"] svg'),
+    options?.graphChartDataUrl !== undefined
+      ? Promise.resolve(options.graphChartDataUrl)
+      : captureSvgElementAsPngDataUrl('[data-testid="entity-graph-chart"] svg'),
+  ]);
+  const doc = createPersonTracePdfDoc(bundle, selectedCandidate, snapshotDiff, {
+    ...options,
+    avatarDataUrl: resolvedDataUrl,
+    timelineChartDataUrl: capturedTimeline,
+    graphChartDataUrl: capturedGraph,
+  });
   const filename = `person_trace_${buildDossierSlug(bundle, selectedCandidate)}_dossier.pdf`;
   doc.save(filename);
   return filename;
@@ -513,20 +704,49 @@ export function exportPersonTracePdf(
 
 /**
  * Generates and downloads a Person Trace Subject Dossier ZIP archive via JSZip
- * containing dossier.pdf, dossier.md, dossier.json, and optional profile photo.
+ * containing dossier.pdf, dossier.md, dossier.json, optional notes.txt, and portrait image.
  */
 export async function exportPersonTraceZip(
   bundle: PersonTraceResultBundle,
   selectedCandidate?: CandidateProfile,
-  snapshotDiff?: SnapshotDiff
+  snapshotDiff?: SnapshotDiff,
+  options?: DossierExportOptions
 ): Promise<string> {
   const zip = new JSZip();
   const slug = buildDossierSlug(bundle, selectedCandidate);
-  const doc = createPersonTracePdfDoc(bundle, selectedCandidate, snapshotDiff);
+  const remoteAvatar =
+    options?.avatarDataUrl ||
+    bundle.seed.profilePhotoDataUrl ||
+    selectedCandidate?.avatarUrl ||
+    bundle.avatarUrl ||
+    null;
+  const [resolvedDataUrl, capturedTimeline, capturedGraph] = await Promise.all([
+    fetchAvatarAsDataUrl(remoteAvatar),
+    options?.timelineChartDataUrl !== undefined
+      ? Promise.resolve(options.timelineChartDataUrl)
+      : captureSvgElementAsPngDataUrl('[data-testid="chronology-timeline-chart"] svg'),
+    options?.graphChartDataUrl !== undefined
+      ? Promise.resolve(options.graphChartDataUrl)
+      : captureSvgElementAsPngDataUrl('[data-testid="entity-graph-chart"] svg'),
+  ]);
+  const doc = createPersonTracePdfDoc(bundle, selectedCandidate, snapshotDiff, {
+    ...options,
+    avatarDataUrl: resolvedDataUrl,
+    timelineChartDataUrl: capturedTimeline,
+    graphChartDataUrl: capturedGraph,
+  });
   const pdfBuffer = doc.output('arraybuffer');
 
   zip.file('dossier.pdf', pdfBuffer);
-  zip.file('dossier.md', buildPersonDossierMarkdown(bundle, selectedCandidate, snapshotDiff));
+  const baseMd = buildPersonDossierMarkdown(bundle, selectedCandidate, snapshotDiff);
+  const cleanNotes = (options?.investigatorNotes || '').trim();
+  zip.file(
+    'dossier.md',
+    cleanNotes ? `${baseMd}\n\n## Investigator Notes\n\n${cleanNotes}\n` : baseMd
+  );
+  if (cleanNotes) {
+    zip.file('notes.txt', `${cleanNotes}\n`);
+  }
   zip.file(
     'dossier.json',
     JSON.stringify(
@@ -534,6 +754,8 @@ export async function exportPersonTraceZip(
         ...bundle,
         selectedCandidate: selectedCandidate || null,
         snapshotDiff: snapshotDiff || null,
+        investigatorNotes: cleanNotes || null,
+        hiddenUrls: options?.hiddenUrls || [],
         seed: {
           ...bundle.seed,
           profilePhotoDataUrl: bundle.seed.profilePhotoDataUrl ? '[included separately]' : null,
@@ -546,16 +768,15 @@ export async function exportPersonTraceZip(
     )
   );
 
-  const photoDataUrl = bundle.seed.profilePhotoDataUrl;
-  if (photoDataUrl && photoDataUrl.startsWith('data:image/')) {
-    const match = photoDataUrl.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/);
+  if (resolvedDataUrl && resolvedDataUrl.startsWith('data:image/')) {
+    const match = resolvedDataUrl.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/);
     if (match) {
       const ext = match[1].includes('png')
         ? 'png'
         : match[1].includes('webp')
           ? 'webp'
           : 'jpg';
-      zip.file(`profile_photo.${ext}`, match[2], { base64: true });
+      zip.file(`subject_portrait.${ext}`, match[2], { base64: true });
     }
   }
 

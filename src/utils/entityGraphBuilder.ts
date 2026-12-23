@@ -1,9 +1,11 @@
 import type {
   CandidateProfile,
+  DisambiguatedSource,
   EntityGraphEdge,
   EntityGraphNode,
   PivotBundle,
 } from '../types/persontrace';
+import { extractHandlesFromSources } from './entityExtractors';
 
 function sanitizeExternalUrl(urlStr?: string | null): string | undefined {
   if (!urlStr || typeof urlStr !== 'string') return undefined;
@@ -57,20 +59,29 @@ export interface EntityGraphData {
 /**
  * Builds a deterministic, deduplicated entity relationship graph connecting the central
  * seed node, disambiguated candidate profiles, confirmed pivot handles/emails/domains,
- * and top source domains using signal weights.
+ * auto-extracted @handles, and top source domains using signal weights.
  */
 export function buildEntityGraph(
   seedLabel: string,
   candidates: CandidateProfile[] = [],
-  pivots?: PivotBundle | null
+  pivots?: PivotBundle | null,
+  rawSources: DisambiguatedSource[] = []
 ): EntityGraphData {
   const cleanSeed = (seedLabel || '').trim();
   const hasCandidates = Array.isArray(candidates) && candidates.length > 0;
   const foundUsers = (pivots?.usernames || []).filter((u) => u.status === 'found');
   const hasEmailPivot = Boolean(pivots?.email);
   const hasDomainPivot = Boolean(pivots?.domain);
+  const hasRawSources = Array.isArray(rawSources) && rawSources.length > 0;
 
-  if (!cleanSeed && !hasCandidates && foundUsers.length === 0 && !hasEmailPivot && !hasDomainPivot) {
+  if (
+    !cleanSeed &&
+    !hasCandidates &&
+    foundUsers.length === 0 &&
+    !hasEmailPivot &&
+    !hasDomainPivot &&
+    !hasRawSources
+  ) {
     return { nodes: [], edges: [] };
   }
 
@@ -310,6 +321,71 @@ export function buildEntityGraph(
           meta: `${info.count} ${info.count === 1 ? 'source' : 'sources'}`,
         });
         upsertEdge(candId, sdomId, 'mentioned_on', Math.min(0.75, 0.3 + info.count * 0.1));
+      }
+    }
+  }
+
+  // Always connect auto-extracted @handles and top source_domain nodes from rawSources
+  // so the graph stays informative even when disambiguation returned 0 candidates.
+  if (hasRawSources) {
+    const discoveredHandles = extractHandlesFromSources(rawSources, 6);
+    for (const h of discoveredHandles) {
+      const existingPivotIds = pivotHandleNodes.get(h.handle);
+      if (existingPivotIds && existingPivotIds.length > 0) {
+        continue;
+      }
+      const handleId = `user:handle:${h.handle}`;
+      const alreadyExists = nodeMap.has(handleId);
+      if (!alreadyExists) {
+        upsertNode({
+          id: handleId,
+          label: `@${h.handle}`,
+          type: 'username',
+          confidence: Math.min(82, 55 + h.sourceCount * 10),
+          url: h.sampleUrl,
+          meta: `${h.platformHint} (${h.sourceCount} ${h.sourceCount === 1 ? 'hit' : 'hits'})`,
+        });
+      }
+      if (!hasCandidates || !alreadyExists) {
+        upsertEdge(seedId, handleId, 'extracted_handle', Math.min(0.8, 0.45 + h.sourceCount * 0.12));
+      }
+    }
+
+    const fallbackDomainCounts = new Map<string, { count: number; sampleUrl?: string }>();
+    for (const src of rawSources) {
+      const d = inferSourceDomain(src.url, src.domain);
+      if (!d) continue;
+      const cur = fallbackDomainCounts.get(d) || { count: 0, sampleUrl: sanitizeExternalUrl(src.url) };
+      cur.count += 1;
+      if (!cur.sampleUrl) cur.sampleUrl = sanitizeExternalUrl(src.url);
+      fallbackDomainCounts.set(d, cur);
+    }
+
+    const topFallbackDomains = Array.from(fallbackDomainCounts.entries())
+      .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
+      .slice(0, hasCandidates ? 6 : 10);
+
+    for (const [dom, info] of topFallbackDomains) {
+      const alreadyDomainId = `domain:${dom}`;
+      const sdomId = `source_domain:${dom}`;
+      if (nodeMap.has(alreadyDomainId)) {
+        if (!hasCandidates) {
+          upsertEdge(seedId, alreadyDomainId, 'mentioned_on', Math.min(0.75, 0.3 + info.count * 0.1));
+        }
+        continue;
+      }
+      const alreadySourceExists = nodeMap.has(sdomId);
+      if (!alreadySourceExists) {
+        upsertNode({
+          id: sdomId,
+          label: dom,
+          type: 'source_domain',
+          url: info.sampleUrl,
+          meta: `${info.count} ${info.count === 1 ? 'source' : 'sources'}`,
+        });
+      }
+      if (!hasCandidates || !alreadySourceExists) {
+        upsertEdge(seedId, sdomId, 'mentioned_on', Math.min(0.72, 0.28 + info.count * 0.1));
       }
     }
   }

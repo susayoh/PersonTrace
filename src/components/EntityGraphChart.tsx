@@ -12,6 +12,7 @@ interface EntityGraphChartProps {
   edges: EntityGraphEdge[];
   selectedCandidateId?: string | null;
   onSelectCandidate?: (candidateId: string) => void;
+  onFocusNode?: (node: EntityGraphNode) => void;
 }
 
 interface SimNode extends d3.SimulationNodeDatum {
@@ -52,6 +53,7 @@ export const EntityGraphChart: React.FC<EntityGraphChartProps> = ({
   edges,
   selectedCandidateId,
   onSelectCandidate,
+  onFocusNode,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const gRef = useRef<SVGGElement | null>(null);
@@ -236,6 +238,12 @@ export const EntityGraphChart: React.FC<EntityGraphChartProps> = ({
       if (node.type === 'candidate' && onSelectCandidate) {
         const rawCandidateId = node.id.replace(/^candidate:/, '');
         onSelectCandidate(rawCandidateId);
+      } else if (
+        onFocusNode &&
+        (node.type === 'domain' || node.type === 'source_domain' || node.type === 'username')
+      ) {
+        const raw = nodeById.get(node.id);
+        if (raw) onFocusNode(raw);
       } else if (isSafeHttpUrl(node.url)) {
         window.open(node.url!, '_blank', 'noopener,noreferrer');
       }
@@ -496,7 +504,7 @@ export const EntityGraphChart: React.FC<EntityGraphChartProps> = ({
               })}
             </div>
             <span className="text-[10px] font-mono text-[#6E6A63]">
-              Drag nodes · Scroll to zoom · Click candidate to select
+              Drag nodes · Scroll to zoom · Click nodes to filter evidence
             </span>
           </div>
         </>

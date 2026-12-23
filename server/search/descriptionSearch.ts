@@ -40,6 +40,7 @@ import {
   buildHighResProxyImageUrl,
   isLowResSerpThumbnail,
   isProviderQuotaOrFailoverError,
+  redactSecretQueryParams,
   resolveHighResPreviewImageFromSourcePage,
   sanitizeSerperQuery,
   scoreImageUrlQuality,
@@ -679,7 +680,7 @@ export function buildBaselineSearchQueries(params: {
 }
 
 /**
- * Smart Query Mode: If description has > 6 words, uses Gemini (gemini-2.5-flash / gemini-4-hydrogen / gemini-3.1-flash-lite)
+ * Smart Query Mode: If description has > 6 words, uses Gemini (gemini-3.5-flash-lite / gemini-4-hydrogen / gemini-3.1-flash-lite)
  * ONLY to rewrite the natural-language description into 1-2 crisp search queries for SearXNG / Serper / SerpApi.
  */
 export async function rewriteLongDescriptionIntoCrispQueries(params: {
@@ -724,8 +725,8 @@ Category: "${params.subjectCategory || 'any'}"${params.visualDetailsHint ? `\nVi
     required: ['queries'],
   };
 
-  // Try gemini-2.5-flash first as requested, with fallback to gemini-4-hydrogen and gemini-3.1-flash-lite
-  const candidateModels = ['gemini-2.5-flash', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+  // Try gemini-3.5-flash-lite first, with fallback to gemini-4-hydrogen and gemini-3.1-flash-lite
+  const candidateModels = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
 
   for (const modelName of candidateModels) {
     try {
@@ -1431,7 +1432,10 @@ export async function querySingleSerpApiTextEngine(params: {
 
     if (!res.ok) {
       const errBody = await res.text().catch(() => '');
-      const errMsg = `SerpApi ${params.engine} failed (${res.status}): ${errBody.slice(0, 140)}`;
+      const errMsg = `SerpApi ${params.engine} failed (${res.status}): ${redactSecretQueryParams(
+        errBody.slice(0, 140),
+        params.apiKey
+      )}`;
       return {
         engine: params.engine,
         provider: 'serpapi',
@@ -1452,7 +1456,7 @@ export async function querySingleSerpApiTextEngine(params: {
         items: [],
         callsMade: 1,
         isQuotaOrFailoverError: isProviderQuotaOrFailoverError(res.status, data.error),
-        error: `SerpApi ${params.engine}: ${data.error}`,
+        error: `SerpApi ${params.engine}: ${redactSecretQueryParams(data.error, params.apiKey)}`,
       };
     }
 
@@ -1490,7 +1494,7 @@ export async function querySingleSerpApiTextEngine(params: {
       items: [],
       callsMade: 1,
       isQuotaOrFailoverError: true,
-      error: msg,
+      error: redactSecretQueryParams(msg, params.apiKey),
     };
   }
 }

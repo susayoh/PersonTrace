@@ -7,6 +7,8 @@ interface ChronologyTimelineChartProps {
   events: TimelineEvent[];
   selectedCandidateId?: string | null;
   selectedCandidateLabel?: string;
+  activeFocusValue?: string | null;
+  onSelectEvent?: (event: TimelineEvent) => void;
 }
 
 const CATEGORY_META: Record<
@@ -87,6 +89,8 @@ export const ChronologyTimelineChart: React.FC<ChronologyTimelineChartProps> = (
   events,
   selectedCandidateId,
   selectedCandidateLabel,
+  activeFocusValue,
+  onSelectEvent,
 }) => {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [filterToSelected, setFilterToSelected] = useState(false);
@@ -300,17 +304,23 @@ export const ChronologyTimelineChart: React.FC<ChronologyTimelineChartProps> = (
                   onFocus={() => setHoveredId(event.id)}
                   onBlur={() => setHoveredId(null)}
                   onClick={() => {
-                    if (safeUrl) {
+                    if (onSelectEvent) {
+                      onSelectEvent(event);
+                    } else if (safeUrl) {
                       window.open(event.sourceUrl, '_blank', 'noopener,noreferrer');
                     }
                   }}
-                  role={safeUrl ? 'link' : 'img'}
-                  tabIndex={safeUrl ? 0 : -1}
+                  role={onSelectEvent ? 'button' : safeUrl ? 'link' : 'img'}
+                  tabIndex={onSelectEvent || safeUrl ? 0 : -1}
                   aria-label={`${formatEventDate(event)} — ${meta.label}: ${event.label}`}
                   onKeyDown={(e) => {
-                    if ((e.key === 'Enter' || e.key === ' ') && safeUrl) {
+                    if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      window.open(event.sourceUrl, '_blank', 'noopener,noreferrer');
+                      if (onSelectEvent) {
+                        onSelectEvent(event);
+                      } else if (safeUrl) {
+                        window.open(event.sourceUrl, '_blank', 'noopener,noreferrer');
+                      }
                     }
                   }}
                 >
@@ -323,13 +333,13 @@ export const ChronologyTimelineChart: React.FC<ChronologyTimelineChartProps> = (
                     strokeWidth={isHovered ? 1.8 : 1}
                     strokeDasharray={event.precision === 'year' ? '2,2' : undefined}
                   />
-                  {(isHovered || isHighlighted) && (
+                  {(isHovered || isHighlighted || (activeFocusValue && activeFocusValue === event.sourceUrl)) && (
                     <circle
                       cx={x}
                       cy={y}
                       r={isHovered ? 10 : 8}
                       fill={meta.color}
-                      opacity={0.22}
+                      opacity={0.28}
                     />
                   )}
                   <circle
@@ -337,8 +347,8 @@ export const ChronologyTimelineChart: React.FC<ChronologyTimelineChartProps> = (
                     cy={y}
                     r={isHovered ? 6 : isHighlighted ? 5.2 : 4.5}
                     fill={meta.color}
-                    stroke="#141311"
-                    strokeWidth={1.5}
+                    stroke={activeFocusValue && activeFocusValue === event.sourceUrl ? '#D97757' : '#141311'}
+                    strokeWidth={activeFocusValue && activeFocusValue === event.sourceUrl ? 2.2 : 1.5}
                   />
                 </g>
               );

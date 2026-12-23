@@ -12,6 +12,8 @@ import {
   Clock,
   Database,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileDown,
   GitCompare,
   Globe,
@@ -23,15 +25,20 @@ import {
   Network,
   PanelLeftClose,
   PanelLeftOpen,
+  Pin,
   Search,
   Settings,
   Sparkles,
+  Square,
+  StickyNote,
+  Tag,
   Trash2,
   User,
   Users,
   X,
 } from 'lucide-react';
 import { SettingsDrawer } from './components/SettingsDrawer';
+import { CompareSubjectsModal } from './components/CompareSubjectsModal';
 import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
 import { StudioFooter } from './components/workspace/StudioFooter';
 import { SourceDistributionChart } from './components/SourceDistributionChart';
@@ -39,20 +46,49 @@ import { ChronologyTimelineChart } from './components/ChronologyTimelineChart';
 import { EntityGraphChart } from './components/EntityGraphChart';
 import { IdentifierPivotPanel } from './components/IdentifierPivotPanel';
 import { SnapshotDiffPanel } from './components/SnapshotDiffPanel';
+import { SubjectAvatar } from './components/SubjectAvatar';
+import {
+  TraceProgressStepper,
+  createInitialTraceStages,
+  type TraceStageMap,
+} from './components/TraceProgressStepper';
 import type {
   CandidateProfile,
   CaseSnapshot,
+  DisambiguatedSource,
   DomainPivotResult,
+  EntityGraphNode,
   EntityMatchSignalType,
   HybridSearchMode,
   PersonSeedInput,
   PersonTraceHistoryRecord,
   PersonTraceResultBundle,
+  PersonTraceSearchHit,
   SnapshotDiff,
-  TimelineEvent,
+  TraceProgressEvent,
   UsernamePivotHit,
 } from './types/persontrace';
+import {
+  getCaseNotes,
+  loadAllCaseNotes,
+  normalizeCaseTag,
+  normalizeSourceUrlKey,
+  saveCaseNotes,
+  toggleUrlInList,
+  type CaseNotesRecord,
+} from './utils/caseNotesStore';
+import {
+  filterAndSortEvidence,
+  getNormalizedSourceCategory,
+  type EvidenceDateRange,
+  type EvidenceFocusFilter,
+} from './utils/evidenceFilters';
+import {
+  mergeDomainPivotIntoBundle,
+  mergeUsernamePivotIntoBundle,
+} from './utils/pivotMerge';
 import { buildEntityGraph } from './utils/entityGraphBuilder';
+import { extractDiscoveredIdentifiers } from './utils/entityExtractors';
 import {
   buildSeedDisplayLabel,
   buildSeedKey,
@@ -169,11 +205,25 @@ export default function App() {
   } | null>(null);
 
   const [isSearching, setIsSearching] = useState(false);
+  const [hasPartialResults, setHasPartialResults] = useState(false);
+  const [traceStages, setTraceStages] = useState<TraceStageMap>(() => createInitialTraceStages());
+  const [traceElapsedSec, setTraceElapsedSec] = useState(0);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [result, setResult] = useState<PersonTraceResultBundle | null>(null);
   const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(null);
   const [expandedCandidateIds, setExpandedCandidateIds] = useState<Set<string>>(new Set());
   const [unassignedExpanded, setUnassignedExpanded] = useState(false);
+  const [showHiddenSources, setShowHiddenSources] = useState(false);
+  const [caseNotes, setCaseNotes] = useState<CaseNotesRecord>(() => getCaseNotes(''));
+  const [allCaseNotesVersion, setAllCaseNotesVersion] = useState(0);
+  const [tagDraft, setTagDraft] = useState('');
+  const [historyTagFilter, setHistoryTagFilter] = useState('');
+  const [notesSavedNotice, setNotesSavedNotice] = useState(false);
+  const [compareModalOpen, setCompareModalOpen] = useState(false);
+  const [evidenceQuery, setEvidenceQuery] = useState('');
+  const [evidenceCategory, setEvidenceCategory] = useState<string>('All');
+  const [evidenceDateRange, setEvidenceDateRange] = useState<EvidenceDateRange>('all');
+  const [evidenceFocus, setEvidenceFocus] = useState<EvidenceFocusFilter | null>(null);
   const [analyticsTab, setAnalyticsTab] = useState<'timeline' | 'graph' | 'distribution'>('timeline');
   const [snapshots, setSnapshots] = useState<CaseSnapshot[]>(() => loadAllSnapshots());
   const [compareSnapshotId, setCompareSnapshotId] = useState<string>('');
@@ -191,6 +241,8 @@ export default function App() {
 
   const fullNameInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const traceAbortRef = useRef<AbortController | null>(null);
+  const evidenceSectionRef = useRef<HTMLDivElement | null>(null);
 
   const updateSearxngUrl = useCallback((url: string) => {
     setSearxngUrl(url);
@@ -202,11 +254,33 @@ export default function App() {
     }
   }, []);
 
+  const allCaseNotesMap = useMemo(() => {
+    void allCaseNotesVersion;
+    return loadAllCaseNotes();
+  }, [allCaseNotesVersion]);
+
+  const availableHistoryTags = useMemo(() => {
+    const tagSet = new Set<string>();
+    for (const item of history) {
+      const key = buildSeedKey(item.result.seed);
+      for (const t of allCaseNotesMap[key]?.tags || []) tagSet.add(t);
+    }
+    return Array.from(tagSet).sort();
+  }, [allCaseNotesMap, history]);
+
   const filteredHistory = useMemo(() => {
     const q = historyFilter.trim().toLowerCase();
-    if (!q) return history;
-    return history.filter((item) => item.label.toLowerCase().includes(q));
-  }, [history, historyFilter]);
+    return history.filter((item) => {
+      const key = buildSeedKey(item.result.seed);
+      const tags = allCaseNotesMap[key]?.tags || [];
+      if (historyTagFilter && !tags.includes(historyTagFilter)) return false;
+      if (!q) return true;
+      return (
+        item.label.toLowerCase().includes(q) ||
+        tags.some((t) => t.includes(q))
+      );
+    });
+  }, [allCaseNotesMap, history, historyFilter, historyTagFilter]);
 
   const sortedCandidates = useMemo(() => {
     const list = result?.disambiguation?.candidates || [];
@@ -226,6 +300,126 @@ export default function App() {
     if (!result) return '';
     return buildSeedKey(result.seed);
   }, [result]);
+
+  useEffect(() => {
+    if (!currentSeedKey) return;
+    setCaseNotes(getCaseNotes(currentSeedKey));
+    setShowHiddenSources(false);
+    setNotesSavedNotice(false);
+  }, [currentSeedKey]);
+
+  const hiddenUrlSet = useMemo(
+    () => new Set(caseNotes.hiddenUrls.map(normalizeSourceUrlKey).filter(Boolean)),
+    [caseNotes.hiddenUrls]
+  );
+
+  const pinnedUrlSet = useMemo(
+    () => new Set(caseNotes.pinnedUrls.map(normalizeSourceUrlKey).filter(Boolean)),
+    [caseNotes.pinnedUrls]
+  );
+
+  const updateInvestigatorNotesText = useCallback(
+    (text: string) => {
+      if (!currentSeedKey) return;
+      const saved = saveCaseNotes({
+        ...caseNotes,
+        seedKey: currentSeedKey,
+        notes: text,
+      });
+      setCaseNotes(saved);
+      setAllCaseNotesVersion((v) => v + 1);
+      setNotesSavedNotice(true);
+      window.setTimeout(() => setNotesSavedNotice(false), 1200);
+    },
+    [caseNotes, currentSeedKey]
+  );
+
+  const handleAddCaseTag = useCallback(
+    (rawTag: string) => {
+      if (!currentSeedKey) return;
+      const clean = normalizeCaseTag(rawTag);
+      if (!clean) return;
+      const saved = saveCaseNotes({
+        ...caseNotes,
+        seedKey: currentSeedKey,
+        tags: [...(caseNotes.tags || []), clean],
+      });
+      setCaseNotes(saved);
+      setAllCaseNotesVersion((v) => v + 1);
+      setTagDraft('');
+    },
+    [caseNotes, currentSeedKey]
+  );
+
+  const handleRemoveCaseTag = useCallback(
+    (tag: string) => {
+      if (!currentSeedKey) return;
+      const saved = saveCaseNotes({
+        ...caseNotes,
+        seedKey: currentSeedKey,
+        tags: (caseNotes.tags || []).filter((t) => t !== tag),
+      });
+      setCaseNotes(saved);
+      setAllCaseNotesVersion((v) => v + 1);
+      if (historyTagFilter === tag) setHistoryTagFilter('');
+    },
+    [caseNotes, currentSeedKey, historyTagFilter]
+  );
+
+  const handleToggleHideSource = useCallback(
+    (url: string) => {
+      if (!currentSeedKey) return;
+      const saved = saveCaseNotes({
+        ...caseNotes,
+        seedKey: currentSeedKey,
+        hiddenUrls: toggleUrlInList(caseNotes.hiddenUrls, url),
+      });
+      setCaseNotes(saved);
+      setAllCaseNotesVersion((v) => v + 1);
+    },
+    [caseNotes, currentSeedKey]
+  );
+
+  const handleTogglePinSource = useCallback(
+    (url: string) => {
+      if (!currentSeedKey) return;
+      const saved = saveCaseNotes({
+        ...caseNotes,
+        seedKey: currentSeedKey,
+        pinnedUrls: toggleUrlInList(caseNotes.pinnedUrls, url),
+      });
+      setCaseNotes(saved);
+      setAllCaseNotesVersion((v) => v + 1);
+    },
+    [caseNotes, currentSeedKey]
+  );
+
+  const hitMetaByUrl = useMemo(() => {
+    const map = new Map<string, PersonTraceSearchHit>();
+    for (const h of result?.hits || []) {
+      map.set(normalizeSourceUrlKey(h.url), h);
+    }
+    return map;
+  }, [result?.hits]);
+
+  const handleFocusEvidence = useCallback((focus: EvidenceFocusFilter) => {
+    setEvidenceFocus((prev) =>
+      prev && prev.kind === focus.kind && prev.value === focus.value ? null : focus
+    );
+    window.setTimeout(() => {
+      evidenceSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 60);
+  }, []);
+
+  useEffect(() => {
+    if (!isSearching) return;
+    const started = Date.now();
+    setTraceElapsedSec(0);
+    const id = window.setInterval(() => {
+      setTraceElapsedSec((Date.now() - started) / 1000);
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [isSearching]);
 
   const matchingPriorSnapshots = useMemo(() => {
     if (!currentSeedKey) return [];
@@ -247,11 +441,46 @@ export default function App() {
     return computeSnapshotDiff(prev, currentVirtual);
   }, [compareSnapshotId, matchingPriorSnapshots, result, sortedCandidates]);
 
+  const allGraphSources = useMemo<DisambiguatedSource[]>(() => {
+    if (!result) return [];
+    const seen = new Set<string>();
+    const list: DisambiguatedSource[] = [];
+    const push = (src: DisambiguatedSource) => {
+      const key = (src.url || '').trim().toLowerCase();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      list.push(src);
+    };
+    for (const h of result.hits || []) {
+      push({
+        title: h.title,
+        url: h.url,
+        snippet: h.snippet || '',
+        domain: h.domain,
+      });
+    }
+    for (const u of unassignedSources) push(u);
+    return list;
+  }, [result, unassignedSources]);
+
+  const availableEvidenceCategories = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of allGraphSources) set.add(getNormalizedSourceCategory(s));
+    return ['All', ...Array.from(set).sort()];
+  }, [allGraphSources]);
+
+  const discoveredIdentifiers = useMemo(() => {
+    if (!result || allGraphSources.length === 0) {
+      return { handles: [], domains: [], orgs: [], roles: [] };
+    }
+    return extractDiscoveredIdentifiers(allGraphSources, result.seed.fullName);
+  }, [allGraphSources, result]);
+
   const entityGraphData = useMemo(() => {
     if (!result) return { nodes: [], edges: [] };
     const seedLabel = buildSeedDisplayLabel(result.seed);
-    return buildEntityGraph(seedLabel, sortedCandidates, result.pivots);
-  }, [result, sortedCandidates]);
+    return buildEntityGraph(seedLabel, sortedCandidates, result.pivots, allGraphSources);
+  }, [allGraphSources, result, sortedCandidates]);
 
   const handleSaveSnapshot = useCallback(() => {
     if (!result) return;
@@ -295,47 +524,18 @@ export default function App() {
         throw new Error(data.error || `Username pivot failed for @${cleanHandle}`);
       }
       const incomingHits = data.hits;
+      let addedCount = 0;
       setResult((prev) => {
         if (!prev) return prev;
-        const existingPivots = prev.pivots || { usernames: [], timelineEvents: [] };
-        const mergedMap = new Map<string, UsernamePivotHit>();
-        for (const u of existingPivots.usernames) {
-          mergedMap.set(`${u.platform.toLowerCase()}|${u.handle.toLowerCase()}`, u);
-        }
-        for (const u of incomingHits) {
-          mergedMap.set(`${u.platform.toLowerCase()}|${u.handle.toLowerCase()}`, u);
-        }
-        const mergedEvents: TimelineEvent[] = [...existingPivots.timelineEvents];
-        const seenEventKeys = new Set(
-          mergedEvents.map((e) => `${e.date}|${e.sourceUrl.trim().toLowerCase().replace(/\/+$/, '')}`)
-        );
-        for (const hit of incomingHits) {
-          if (hit.status !== 'found' || !hit.createdAt) continue;
-          const iso = hit.createdAt.slice(0, 10);
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) continue;
-          const key = `${iso}|${hit.url.trim().toLowerCase().replace(/\/+$/, '')}`;
-          if (seenEventKeys.has(key)) continue;
-          seenEventKeys.add(key);
-          mergedEvents.push({
-            id: `tl_pivot_${mergedEvents.length + 1}_${iso.replace(/-/g, '')}`,
-            date: iso,
-            precision: 'day',
-            category: 'account_created',
-            label: `${hit.platform} account created (@${hit.handle})`,
-            sourceUrl: hit.url,
-            confidence: 90,
-          });
-        }
-        mergedEvents.sort((a, b) => a.date.localeCompare(b.date));
-        return {
-          ...prev,
-          pivots: {
-            ...existingPivots,
-            usernames: Array.from(mergedMap.values()),
-            timelineEvents: mergedEvents,
-          },
-        };
+        const merged = mergeUsernamePivotIntoBundle(prev, incomingHits);
+        addedCount = merged.addedFound;
+        return merged.bundle;
       });
+      setExportNotice(
+        addedCount > 0
+          ? `Merged ${addedCount} confirmed @${cleanHandle} account${addedCount === 1 ? '' : 's'} into dossier, timeline & graph.`
+          : `Refreshed @${cleanHandle} pivot in dossier.`
+      );
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : 'Unable to pivot username handle.');
     } finally {
@@ -358,41 +558,16 @@ export default function App() {
       if (!resp.ok || data.error || !data.domain) {
         throw new Error(data.error || `Domain pivot failed for ${cleanDomain}`);
       }
+      let addedEvents = 0;
       setResult((prev) => {
         if (!prev) return prev;
-        const existingPivots = prev.pivots || { usernames: [], timelineEvents: [] };
-        const mergedEvents: TimelineEvent[] = [...existingPivots.timelineEvents];
-        if (data.rdapCreatedAt) {
-          const iso = data.rdapCreatedAt.slice(0, 10);
-          const url = `https://${data.domain}`;
-          const key = `${iso}|${url.toLowerCase()}`;
-          if (
-            /^\d{4}-\d{2}-\d{2}$/.test(iso) &&
-            !mergedEvents.some(
-              (e) => `${e.date}|${e.sourceUrl.trim().toLowerCase().replace(/\/+$/, '')}` === key
-            )
-          ) {
-            mergedEvents.push({
-              id: `tl_dom_${mergedEvents.length + 1}_${iso.replace(/-/g, '')}`,
-              date: iso,
-              precision: 'day',
-              category: 'domain_registered',
-              label: `Domain registered: ${data.domain}${data.rdapRegistrar ? ` (${data.rdapRegistrar})` : ''}`,
-              sourceUrl: url,
-              confidence: 92,
-            });
-            mergedEvents.sort((a, b) => a.date.localeCompare(b.date));
-          }
-        }
-        return {
-          ...prev,
-          pivots: {
-            ...existingPivots,
-            domain: data,
-            timelineEvents: mergedEvents,
-          },
-        };
+        const merged = mergeDomainPivotIntoBundle(prev, data);
+        addedEvents = merged.addedEvents;
+        return merged.bundle;
       });
+      setExportNotice(
+        `Merged ${data.domain} DNS/RDAP${data.wayback?.earliestArchiveDate ? ` + Wayback (${data.wayback.earliestArchiveDate})` : ''} into dossier${addedEvents > 0 ? ` (+${addedEvents} timeline event${addedEvents === 1 ? '' : 's'})` : ''}.`
+      );
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : 'Unable to pivot domain.');
     } finally {
@@ -465,24 +640,94 @@ export default function App() {
         return;
       }
 
+      traceAbortRef.current?.abort();
+      const abortController = new AbortController();
+      traceAbortRef.current = abortController;
+
       setIsSearching(true);
+      setHasPartialResults(false);
+      setEvidenceFocus(null);
+      setTraceStages(createInitialTraceStages());
       try {
-        const resp = await fetch('/api/search/person-trace', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            seed,
-            mode,
-            localCacheHit: Boolean(photoMeta?.localCacheHit),
-            localHammingDistance: photoMeta?.localHammingDistance ?? null,
-            clientSearxngUrl: searxngUrl || undefined,
-          }),
+        const requestPayload = JSON.stringify({
+          seed,
+          mode,
+          localCacheHit: Boolean(photoMeta?.localCacheHit),
+          localHammingDistance: photoMeta?.localHammingDistance ?? null,
+          clientSearxngUrl: searxngUrl || undefined,
         });
-        const data = (await resp.json()) as PersonTraceResultBundle & { error?: string };
-        if (!resp.ok || data.error) {
-          throw new Error(data.error || 'Trace request failed.');
+
+        let data: (PersonTraceResultBundle & { error?: string }) | null = null;
+        const streamResp = await fetch('/api/search/person-trace/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+          body: requestPayload,
+          signal: abortController.signal,
+        }).catch((err: unknown) => {
+          if (err instanceof Error && err.name === 'AbortError') throw err;
+          return null;
+        });
+
+        if (streamResp && streamResp.ok && streamResp.body) {
+          const reader = streamResp.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          let streamError: string | null = null;
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const blocks = buffer.split('\n\n');
+            buffer = blocks.pop() || '';
+            for (const block of blocks) {
+              const eventMatch = block.match(/^event:\s*(.+)$/m);
+              const dataMatch = block.match(/^data:\s*(.+)$/m);
+              if (!dataMatch) continue;
+              const eventName = eventMatch ? eventMatch[1].trim() : 'message';
+              let parsed: unknown;
+              try {
+                parsed = JSON.parse(dataMatch[1]);
+              } catch {
+                continue;
+              }
+              if (eventName === 'stage' && parsed && typeof parsed === 'object') {
+                const ev = parsed as TraceProgressEvent;
+                setTraceStages((prev) => ({
+                  ...prev,
+                  [ev.stage]: { status: ev.status, detail: ev.detail },
+                }));
+              } else if (eventName === 'partial' && parsed && typeof parsed === 'object') {
+                const partial = parsed as PersonTraceResultBundle;
+                setResult(partial);
+                setHasPartialResults(true);
+                setSelectedCandidateId(null);
+              } else if (eventName === 'result' && parsed && typeof parsed === 'object') {
+                data = parsed as PersonTraceResultBundle & { error?: string };
+              } else if (eventName === 'error' && parsed && typeof parsed === 'object') {
+                streamError = String((parsed as { error?: string }).error || 'Trace request failed.');
+              }
+            }
+          }
+          if (streamError) {
+            throw new Error(streamError);
+          }
         }
 
+        if (!data && !abortController.signal.aborted) {
+          const resp = await fetch('/api/search/person-trace', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: requestPayload,
+            signal: abortController.signal,
+          });
+          data = (await resp.json()) as PersonTraceResultBundle & { error?: string };
+          if (!resp.ok || data.error) {
+            throw new Error(data.error || 'Trace request failed.');
+          }
+        }
+
+        if (!data) return;
         setResult(data);
         const candidates = [...(data.disambiguation?.candidates || [])].sort(
           (a, b) => b.confidence - a.confidence
@@ -533,13 +778,23 @@ export default function App() {
           return next;
         });
       } catch (err) {
-        setSearchError(err instanceof Error ? err.message : 'Unable to complete trace.');
+        if (err instanceof Error && err.name === 'AbortError') {
+          setExportNotice('Trace cancelled. Any preliminary hits remain visible below.');
+        } else {
+          setSearchError(err instanceof Error ? err.message : 'Unable to complete trace.');
+        }
       } finally {
+        traceAbortRef.current = null;
         setIsSearching(false);
+        setHasPartialResults(false);
       }
     },
     [alias, domain, email, fullName, isSearching, mode, photoDataUrl, photoMeta, searxngUrl]
   );
+
+  const handleCancelTrace = useCallback(() => {
+    traceAbortRef.current?.abort();
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -565,10 +820,14 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleRunTrace]);
 
-  const handleExportPdf = (candidateOverride?: CandidateProfile) => {
+  const handleExportPdf = async (candidateOverride?: CandidateProfile) => {
     if (!result) return;
     const targetCandidate = candidateOverride || selectedCandidate;
-    const filename = exportPersonTracePdf(result, targetCandidate, activeSnapshotDiff);
+    setExportNotice('Preparing PDF dossier (embedding portrait & evidence table)…');
+    const filename = await exportPersonTracePdf(result, targetCandidate, activeSnapshotDiff, {
+      investigatorNotes: caseNotes.notes,
+      hiddenUrls: caseNotes.hiddenUrls,
+    });
     setExportNotice(
       targetCandidate
         ? `Exported ${filename} (focused on ${targetCandidate.label})`
@@ -579,7 +838,11 @@ export default function App() {
   const handleExportZip = async (candidateOverride?: CandidateProfile) => {
     if (!result) return;
     const targetCandidate = candidateOverride || selectedCandidate;
-    const filename = await exportPersonTraceZip(result, targetCandidate, activeSnapshotDiff);
+    setExportNotice('Packaging ZIP dossier…');
+    const filename = await exportPersonTraceZip(result, targetCandidate, activeSnapshotDiff, {
+      investigatorNotes: caseNotes.notes,
+      hiddenUrls: caseNotes.hiddenUrls,
+    });
     setExportNotice(
       targetCandidate
         ? `Exported ${filename} (focused on ${targetCandidate.label})`
@@ -709,71 +972,120 @@ export default function App() {
         {sidebarOpen && (
           <aside className="hidden md:flex w-64 shrink-0 flex-col bg-[#141311] border-r border-[#2A2824]">
             <div className="p-3 border-b border-[#2A2824] space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-[#A6A29A]">
                   <History className="w-3.5 h-3.5 text-[#D97757]" />
                   Recent Traces
                 </span>
-                {history.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleClearHistory}
-                    className="text-[10px] font-mono text-[#8E8A82] hover:text-rose-400 cursor-pointer"
-                  >
-                    Clear
-                  </button>
-                )}
+                <div className="flex items-center gap-2">
+                  {history.length >= 2 && (
+                    <button
+                      type="button"
+                      data-testid="open-compare-subjects-btn"
+                      onClick={() => setCompareModalOpen(true)}
+                      className="inline-flex items-center gap-1 text-[10px] font-mono text-[#D97757] hover:underline cursor-pointer"
+                    >
+                      <GitCompare className="w-3 h-3" />
+                      Compare
+                    </button>
+                  )}
+                  {history.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearHistory}
+                      className="text-[10px] font-mono text-[#8E8A82] hover:text-rose-400 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
               </div>
               <input
                 type="search"
                 value={historyFilter}
                 onChange={(e) => setHistoryFilter(e.target.value)}
-                placeholder="Filter traces…"
+                placeholder="Filter traces or tags…"
                 className="w-full px-2.5 py-1.5 rounded bg-[#1A1917] border border-[#312F2B] text-xs text-[#ECEAE4] placeholder-[#6E6A63] focus:outline-none focus:border-[#D97757]"
               />
+              {availableHistoryTags.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {availableHistoryTags.map((tag) => {
+                    const active = historyTagFilter === tag;
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => setHistoryTagFilter(active ? '' : tag)}
+                        className={`px-1.5 py-0.5 rounded border text-[9px] font-mono cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
+                            : 'bg-[#1A1917] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                        }`}
+                      >
+                        #{tag}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
               {filteredHistory.length === 0 ? (
                 <p className="px-2 py-6 text-center text-xs text-[#6E6A63]">
-                  No saved traces yet. Run a seed lookup to populate history.
+                  No saved traces match. Run a seed lookup to populate history.
                 </p>
               ) : (
-                filteredHistory.map((item) => (
-                  <div
-                    key={item.id}
-                    className="group p-2.5 rounded bg-[#1A1917] hover:bg-[#22211E] border border-[#2A2824] flex items-start justify-between gap-2 cursor-pointer"
-                    onClick={() => handleRestoreHistory(item)}
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-[#ECEAE4] truncate">
-                        {item.label}
-                      </div>
-                      <div className="text-[10px] font-mono text-[#8E8A82] mt-0.5 flex items-center gap-1.5">
-                        <span>{item.hitCount} hits</span>
-                        <span>·</span>
-                        <span>{item.mode}</span>
-                        {item.hasPhoto && (
-                          <>
-                            <span>·</span>
-                            <span className="text-[#D97757]">dHash</span>
-                          </>
+                filteredHistory.map((item) => {
+                  const itemTags = allCaseNotesMap[buildSeedKey(item.result.seed)]?.tags || [];
+                  return (
+                    <div
+                      key={item.id}
+                      className="group p-2.5 rounded bg-[#1A1917] hover:bg-[#22211E] border border-[#2A2824] flex items-start justify-between gap-2 cursor-pointer"
+                      onClick={() => handleRestoreHistory(item)}
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="text-xs font-medium text-[#ECEAE4] truncate">
+                          {item.label}
+                        </div>
+                        <div className="text-[10px] font-mono text-[#8E8A82] flex items-center gap-1.5">
+                          <span>{item.hitCount} hits</span>
+                          <span>·</span>
+                          <span>{item.mode}</span>
+                          {item.hasPhoto && (
+                            <>
+                              <span>·</span>
+                              <span className="text-[#D97757]">dHash</span>
+                            </>
+                          )}
+                        </div>
+                        {itemTags.length > 0 && (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {itemTags.slice(0, 3).map((t) => (
+                              <span
+                                key={t}
+                                className="px-1 py-0.2 rounded bg-[#141311] border border-[#312F2B] text-[8.5px] font-mono text-[#D97757]"
+                              >
+                                #{t}
+                              </span>
+                            ))}
+                          </div>
                         )}
                       </div>
+                      <button
+                        type="button"
+                        aria-label={`Delete ${item.label}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteHistory(item.id);
+                        }}
+                        className="opacity-0 group-hover:opacity-100 p-1 text-[#8E8A82] hover:text-rose-400 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      aria-label={`Delete ${item.label}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleDeleteHistory(item.id);
-                      }}
-                      className="opacity-0 group-hover:opacity-100 p-1 text-[#8E8A82] hover:text-rose-400 cursor-pointer"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </aside>
@@ -788,8 +1100,8 @@ export default function App() {
               data-testid="person-trace-seed-form"
               className="rounded-lg bg-[#22211E] border border-[#312F2B] p-4 sm:p-5 space-y-4 shadow-sm"
             >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
+              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                <div className="min-w-0 flex-1">
                   <h2 className="text-lg font-serif font-semibold text-[#ECEAE4]">
                     Public-Footprint Seed Input
                   </h2>
@@ -798,7 +1110,7 @@ export default function App() {
                   </p>
                 </div>
 
-                <div className="inline-flex rounded bg-[#141311] border border-[#2A2824] p-0.5 text-[11px] font-mono">
+                <div className="inline-flex shrink-0 self-start rounded bg-[#141311] border border-[#2A2824] p-0.5 text-[11px] font-mono">
                   {(['fast', 'auto', 'deep'] as HybridSearchMode[]).map((m) => (
                     <button
                       key={m}
@@ -985,28 +1297,49 @@ export default function App() {
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <span className="text-[11px] font-mono text-[#8E8A82]">
-                  Pipeline: SearXNG / SerpApi / Serper + gemini-2.5-flash Grounding &amp; Disambiguation
+                  Pipeline: SearXNG / SerpApi / Serper + gemini-3.5-flash-lite Grounding &amp; Disambiguation
                 </span>
-                <button
-                  type="submit"
-                  data-testid="run-trace-btn"
-                  disabled={isSearching}
-                  className="inline-flex items-center gap-2 px-5 py-2 rounded bg-[#D97757] hover:bg-[#C66646] text-[#141311] text-xs font-semibold uppercase tracking-wider cursor-pointer disabled:opacity-60 transition-colors"
-                >
-                  {isSearching ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Tracing…</span>
-                    </>
-                  ) : (
-                    <>
-                      <Search className="w-3.5 h-3.5" />
-                      <span>Run Trace</span>
-                    </>
+                <div className="flex items-center gap-2">
+                  {isSearching && (
+                    <button
+                      type="button"
+                      onClick={handleCancelTrace}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-rose-950/50 hover:bg-rose-900/60 border border-rose-500/40 text-rose-200 text-xs font-mono uppercase tracking-wider cursor-pointer transition-colors"
+                    >
+                      <Square className="w-3 h-3 fill-current" />
+                      <span>Stop</span>
+                    </button>
                   )}
-                </button>
+                  <button
+                    type="submit"
+                    data-testid="run-trace-btn"
+                    disabled={isSearching}
+                    className="inline-flex items-center gap-2 px-5 py-2 rounded bg-[#D97757] hover:bg-[#C66646] text-[#141311] text-xs font-semibold uppercase tracking-wider cursor-pointer disabled:opacity-60 transition-colors"
+                  >
+                    {isSearching ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Tracing…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Search className="w-3.5 h-3.5" />
+                        <span>Run Trace</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
             </form>
+
+            {isSearching && (
+              <TraceProgressStepper
+                stages={traceStages}
+                elapsedSeconds={traceElapsedSec}
+                hasPartialResults={hasPartialResults}
+                onCancel={handleCancelTrace}
+              />
+            )}
 
             {/* Results Container */}
             {result ? (
@@ -1116,6 +1449,82 @@ export default function App() {
                   />
                 )}
 
+                {/* Investigator Notes (saved per-seed in localStorage & included in dossier exports) */}
+                <div
+                  data-testid="investigator-notes-panel"
+                  className="p-3.5 rounded-md bg-[#141311] border border-[#2A2824] space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-[#A6A29A]">
+                      <StickyNote className="w-3.5 h-3.5 text-[#D97757]" />
+                      Investigator Notes
+                    </span>
+                    <div className="flex items-center gap-3 text-[10px] font-mono text-[#8E8A82]">
+                      {caseNotes.hiddenUrls.length > 0 && (
+                        <button
+                          type="button"
+                          data-testid="toggle-hidden-sources-btn"
+                          onClick={() => setShowHiddenSources((prev) => !prev)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#22211E] border border-[#312F2B] text-[#C8C4BC] hover:text-[#ECEAE4] cursor-pointer"
+                        >
+                          {showHiddenSources ? (
+                            <Eye className="w-3 h-3 text-[#D97757]" />
+                          ) : (
+                            <EyeOff className="w-3 h-3 text-[#D97757]" />
+                          )}
+                          <span>
+                            {showHiddenSources ? 'Hide' : 'Show'} hidden ({caseNotes.hiddenUrls.length})
+                          </span>
+                        </button>
+                      )}
+                      <span>
+                        {notesSavedNotice ? 'Saved locally' : 'Stored in browser · included in PDF/ZIP'}
+                      </span>
+                    </div>
+                  </div>
+                  <textarea
+                    data-testid="investigator-notes-textarea"
+                    rows={2}
+                    value={caseNotes.notes}
+                    onChange={(e) => updateInvestigatorNotesText(e.target.value)}
+                    placeholder="Record hypotheses, verified aliases, follow-up leads, or notes on excluded noise…"
+                    className="w-full rounded bg-[#1A1917] border border-[#2E2C27] focus:border-[#D97757] focus:outline-none px-3 py-2 text-xs text-[#ECEAE4] placeholder:text-[#6E6A63] resize-y"
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#22211E]">
+                    <Tag className="w-3 h-3 text-[#8E8A82] shrink-0" />
+                    {(caseNotes.tags || []).map((t) => (
+                      <span
+                        key={t}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#22211E] border border-[#312F2B] text-[10px] font-mono text-[#D97757]"
+                      >
+                        #{t}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveCaseTag(t)}
+                          aria-label={`Remove tag ${t}`}
+                          className="text-[#8E8A82] hover:text-rose-300 cursor-pointer"
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </span>
+                    ))}
+                    <input
+                      data-testid="case-tag-input"
+                      type="text"
+                      value={tagDraft}
+                      onChange={(e) => setTagDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ',') {
+                          e.preventDefault();
+                          handleAddCaseTag(tagDraft);
+                        }
+                      }}
+                      placeholder="+ Add tag & press Enter"
+                      className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#2E2C27] focus:border-[#D97757] focus:outline-none text-[10px] font-mono text-[#ECEAE4] placeholder:text-[#6E6A63] w-40"
+                    />
+                  </div>
+                </div>
+
                 {/* Grounded Synthesis */}
                 <div className="p-4 rounded-md bg-[#22211E] border border-[#312F2B] space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1129,12 +1538,31 @@ export default function App() {
                       </span>
                     )}
                   </div>
-                  <h3 className="text-base font-serif font-semibold text-[#ECEAE4]">
-                    {result.likelyIdentity}
-                  </h3>
-                  <p className="text-sm text-[#C8C4BC] leading-relaxed whitespace-pre-line">
-                    {result.summary}
-                  </p>
+                  <div className="flex items-start gap-3.5">
+                    <SubjectAvatar
+                      src={result.avatarUrl || selectedCandidate?.avatarUrl || sortedCandidates[0]?.avatarUrl}
+                      name={result.likelyIdentity}
+                      size="lg"
+                      shape="rounded"
+                      testId="synthesis-avatar"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <h3 className="text-base font-serif font-semibold text-[#ECEAE4] leading-snug">
+                        {result.likelyIdentity}
+                      </h3>
+                      {(result.subjectDescription || selectedCandidate?.subjectDescription) && (
+                        <p
+                          data-testid="synthesis-subject-description"
+                          className="text-xs font-mono text-[#A6A29A]"
+                        >
+                          {result.subjectDescription || selectedCandidate?.subjectDescription}
+                        </p>
+                      )}
+                      <p className="text-sm text-[#C8C4BC] leading-relaxed whitespace-pre-line pt-0.5">
+                        {result.summary}
+                      </p>
+                    </div>
+                  </div>
                   {result.queriesExecuted.length > 0 && (
                     <div className="pt-2 border-t border-[#2E2C27] flex flex-wrap gap-1.5">
                       {result.queriesExecuted.map((q) => (
@@ -1148,6 +1576,100 @@ export default function App() {
                     </div>
                   )}
                 </div>
+
+                {/* Auto-Discovered Identifiers Strip */}
+                {(discoveredIdentifiers.handles.length > 0 ||
+                  discoveredIdentifiers.domains.length > 0 ||
+                  discoveredIdentifiers.orgs.length > 0 ||
+                  discoveredIdentifiers.roles.length > 0) && (
+                  <div
+                    data-testid="auto-discovered-identifiers"
+                    className="p-3.5 rounded-md bg-[#141311] border border-[#2A2824] space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-[#A6A29A]">
+                        <AtSign className="w-3.5 h-3.5 text-[#D97757]" />
+                        Auto-Discovered Identifiers
+                      </span>
+                      <span className="text-[10px] font-mono text-[#8E8A82]">
+                        Click a handle or domain to pivot immediately
+                      </span>
+                    </div>
+
+                    {(discoveredIdentifiers.handles.length > 0 ||
+                      discoveredIdentifiers.domains.length > 0) && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {discoveredIdentifiers.handles.map((item) => {
+                          const isBusy = pivotingKey === `handle:${item.handle}`;
+                          return (
+                            <button
+                              key={`auto-h-${item.handle}`}
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handlePivotHandle(item.handle)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-sky-950/50 hover:bg-sky-900/60 border border-sky-500/40 text-sky-200 text-[11px] font-mono cursor-pointer transition-colors disabled:opacity-50"
+                              title={`Run OSINT username pivot for @${item.handle} (${item.platformHint})`}
+                            >
+                              {isBusy ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <AtSign className="w-3 h-3 text-sky-400" />
+                              )}
+                              <span>Pivot @{item.handle}</span>
+                              <span className="text-[10px] text-sky-300/75">
+                                {item.platformHint}
+                              </span>
+                            </button>
+                          );
+                        })}
+
+                        {discoveredIdentifiers.domains.slice(0, 5).map((item) => {
+                          const isBusy = pivotingKey === `domain:${item.domain}`;
+                          return (
+                            <button
+                              key={`auto-d-${item.domain}`}
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handlePivotDomain(item.domain)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-indigo-950/50 hover:bg-indigo-900/60 border border-indigo-500/40 text-indigo-200 text-[11px] font-mono cursor-pointer transition-colors disabled:opacity-50"
+                              title={`Run DNS/RDAP pivot for ${item.domain}`}
+                            >
+                              {isBusy ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Globe className="w-3 h-3 text-indigo-400" />
+                              )}
+                              <span>Pivot {item.domain}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {(discoveredIdentifiers.orgs.length > 0 ||
+                      discoveredIdentifiers.roles.length > 0) && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#22211E]">
+                        {discoveredIdentifiers.roles.map((role) => (
+                          <span
+                            key={`auto-role-${role}`}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B] text-[10px] font-mono text-[#D6D2C9]"
+                          >
+                            <Briefcase className="w-2.5 h-2.5 text-[#D97757]" />
+                            {role}
+                          </span>
+                        ))}
+                        {discoveredIdentifiers.orgs.map((org) => (
+                          <span
+                            key={`auto-org-${org}`}
+                            className="px-2 py-0.5 rounded bg-[#1A1917] border border-[#312F2B] text-[10px] font-mono text-[#A6A29A]"
+                          >
+                            {org}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Tabbed Analytics Workbench: Timeline / Entity Graph / Distribution */}
                 <div className="space-y-2.5">
@@ -1208,6 +1730,14 @@ export default function App() {
                       events={result.pivots?.timelineEvents || []}
                       selectedCandidateId={selectedCandidateId}
                       selectedCandidateLabel={selectedCandidate?.label}
+                      activeFocusValue={evidenceFocus?.kind === 'url' ? evidenceFocus.value : null}
+                      onSelectEvent={(ev) =>
+                        handleFocusEvidence({
+                          kind: 'url',
+                          value: ev.sourceUrl,
+                          label: `${ev.date} · ${ev.label.slice(0, 32)}`,
+                        })
+                      }
                     />
                   )}
                   {analyticsTab === 'graph' && (
@@ -1218,6 +1748,21 @@ export default function App() {
                       onSelectCandidate={(id) => {
                         setSelectedCandidateId(id);
                         setExpandedCandidateIds((prev) => new Set(prev).add(id));
+                      }}
+                      onFocusNode={(node: EntityGraphNode) => {
+                        if (node.type === 'username') {
+                          handleFocusEvidence({
+                            kind: 'handle',
+                            value: node.label,
+                            label: node.label,
+                          });
+                        } else if (node.type === 'domain' || node.type === 'source_domain') {
+                          handleFocusEvidence({
+                            kind: 'domain',
+                            value: node.label,
+                            label: node.label,
+                          });
+                        }
                       }}
                     />
                   )}
@@ -1235,6 +1780,85 @@ export default function App() {
                     onPivotDomain={(d) => void handlePivotDomain(d)}
                   />
                 )}
+
+                {/* Evidence Filter & Triage Bar */}
+                <div
+                  ref={evidenceSectionRef}
+                  data-testid="evidence-filter-bar"
+                  className="p-3 rounded-md bg-[#141311] border border-[#2A2824] space-y-2"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative flex-1 min-w-[180px]">
+                      <Search className="w-3 h-3 text-[#6E6A63] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        data-testid="evidence-search-input"
+                        type="search"
+                        value={evidenceQuery}
+                        onChange={(e) => setEvidenceQuery(e.target.value)}
+                        placeholder="Search titles, snippets, or domains…"
+                        className="w-full pl-7 pr-2.5 py-1.5 rounded bg-[#1A1917] border border-[#312F2B] text-[11px] font-mono text-[#ECEAE4] placeholder-[#6E6A63] focus:outline-none focus:border-[#D97757]"
+                      />
+                    </div>
+                    <select
+                      data-testid="evidence-date-range-select"
+                      value={evidenceDateRange}
+                      onChange={(e) => setEvidenceDateRange(e.target.value as EvidenceDateRange)}
+                      className="px-2.5 py-1.5 rounded bg-[#1A1917] border border-[#312F2B] text-[11px] font-mono text-[#ECEAE4] focus:outline-none focus:border-[#D97757]"
+                    >
+                      <option value="all">All dates</option>
+                      <option value="30d">Last 30 days</option>
+                      <option value="1y">Last 1 year</option>
+                      <option value="older">Older than 1 year</option>
+                    </select>
+                    {(evidenceQuery || evidenceCategory !== 'All' || evidenceDateRange !== 'all' || evidenceFocus) && (
+                      <button
+                        type="button"
+                        data-testid="clear-evidence-filters-btn"
+                        onClick={() => {
+                          setEvidenceQuery('');
+                          setEvidenceCategory('All');
+                          setEvidenceDateRange('all');
+                          setEvidenceFocus(null);
+                        }}
+                        className="px-2 py-1 rounded bg-[#22211E] border border-[#312F2B] text-[10px] font-mono text-[#D97757] hover:text-[#ECEAE4] cursor-pointer"
+                      >
+                        Reset filters
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {availableEvidenceCategories.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setEvidenceCategory(cat)}
+                        className={`px-2 py-0.5 rounded border text-[10px] font-mono cursor-pointer transition-colors ${
+                          evidenceCategory === cat
+                            ? 'bg-[#D97757] border-[#D97757] text-[#141311] font-semibold'
+                            : 'bg-[#1A1917] border-[#312F2B] text-[#A6A29A] hover:text-[#ECEAE4]'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                    {evidenceFocus && (
+                      <span
+                        data-testid="active-evidence-focus-pill"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-950/60 border border-sky-500/40 text-[10px] font-mono text-sky-200 ml-auto"
+                      >
+                        Focus: {evidenceFocus.label}
+                        <button
+                          type="button"
+                          onClick={() => setEvidenceFocus(null)}
+                          className="hover:text-white cursor-pointer"
+                          aria-label="Clear focus filter"
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                </div>
 
                 {/* Disambiguated Candidate Profile Cards */}
                 {hasDisambiguation && (
@@ -1257,6 +1881,17 @@ export default function App() {
                       )}
                     </div>
 
+                    {(result.disambiguation?.disambiguationError ||
+                      result.disambiguation?.disambiguationMode === 'deterministic_fallback') && (
+                      <div
+                        data-testid="disambiguation-status-notice"
+                        className="px-3 py-2 rounded-md bg-amber-950/40 border border-amber-500/35 text-[11px] font-mono text-amber-200/90"
+                      >
+                        {result.disambiguation?.disambiguationError ||
+                          'Used deterministic fallback clustering based on shared organizations, roles, and extracted handles.'}
+                      </div>
+                    )}
+
                     {sortedCandidates.length === 0 ? (
                       <div className="p-4 rounded-md bg-[#141311] border border-[#2A2824] text-xs text-[#A6A29A]">
                         No high-confidence candidate clusters were formed from corroborating signals. Review the unassigned / ambiguous sources below.
@@ -1276,28 +1911,42 @@ export default function App() {
                             >
                               <div className="p-4 space-y-3">
                                 <div className="flex flex-wrap items-start justify-between gap-3">
-                                  <div className="space-y-1 min-w-0 flex-1">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <h4 className="text-sm font-serif font-semibold text-[#ECEAE4]">
-                                        {candidate.label}
-                                      </h4>
-                                      <span
-                                        className={`px-2 py-0.5 rounded border text-[10px] font-mono font-semibold ${getConfidenceBadgeClass(
-                                          candidate.confidence
-                                        )}`}
-                                      >
-                                        {candidate.confidence}% confidence
-                                      </span>
-                                      {isSelected && (
-                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/50 text-[10px] font-mono text-[#D97757]">
-                                          <Check className="w-2.5 h-2.5" />
-                                          Selected for Dossier
+                                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                                    <SubjectAvatar
+                                      src={candidate.avatarUrl || candidate.avatarUrls[0]}
+                                      name={candidate.label}
+                                      size="md"
+                                      shape="circle"
+                                      testId={`candidate-avatar-${candidate.id}`}
+                                    />
+                                    <div className="space-y-1 min-w-0 flex-1">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <h4 className="text-sm font-serif font-semibold text-[#ECEAE4]">
+                                          {candidate.label}
+                                        </h4>
+                                        <span
+                                          className={`px-2 py-0.5 rounded border text-[10px] font-mono font-semibold ${getConfidenceBadgeClass(
+                                            candidate.confidence
+                                          )}`}
+                                        >
+                                          {candidate.confidence}% confidence
                                         </span>
+                                        {isSelected && (
+                                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#D97757]/15 border border-[#D97757]/50 text-[10px] font-mono text-[#D97757]">
+                                            <Check className="w-2.5 h-2.5" />
+                                            Selected for Dossier
+                                          </span>
+                                        )}
+                                      </div>
+                                      {candidate.subjectDescription && (
+                                        <p className="text-[11px] font-mono text-[#A6A29A]">
+                                          {candidate.subjectDescription}
+                                        </p>
                                       )}
+                                      <p className="text-xs text-[#C8C4BC] leading-relaxed">
+                                        {candidate.summary || 'Corroborated public-footprint cluster.'}
+                                      </p>
                                     </div>
-                                    <p className="text-xs text-[#C8C4BC] leading-relaxed">
-                                      {candidate.summary || 'Corroborated public-footprint cluster.'}
-                                    </p>
                                   </div>
 
                                   <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1442,33 +2091,88 @@ export default function App() {
 
                               {isExpanded && (
                                 <ul className="border-t border-[#2E2C27] bg-[#141311]/70 divide-y divide-[#2A2824]">
-                                  {candidate.sources.map((src, idx) => (
-                                    <li
-                                      key={`${candidate.id}-src-${idx}`}
-                                      className="px-4 py-3 space-y-0.5"
-                                    >
-                                      <div className="text-[10px] font-mono text-[#8E8A82]">
-                                        {src.domain}
-                                      </div>
-                                      <a
-                                        href={src.url}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        className="inline-flex items-center gap-1.5 text-xs font-medium text-[#ECEAE4] hover:text-[#D97757]"
-                                      >
-                                        <span>{src.title}</span>
-                                        <ExternalLink className="w-3 h-3 opacity-70 shrink-0" />
-                                      </a>
-                                      <div className="text-[10px] font-mono text-[#8E8A82] truncate">
-                                        {src.url}
-                                      </div>
-                                      {src.snippet && (
-                                        <p className="text-xs text-[#B8B4AC] leading-relaxed">
-                                          {src.snippet}
-                                        </p>
-                                      )}
-                                    </li>
-                                  ))}
+                                  {filterAndSortEvidence(candidate.sources, {
+                                      query: evidenceQuery,
+                                      category: evidenceCategory,
+                                      dateRange: evidenceDateRange,
+                                      showHidden: showHiddenSources,
+                                      hiddenUrlSet,
+                                      pinnedUrlSet,
+                                      focus: evidenceFocus,
+                                      hitMetaByUrl,
+                                    }).map((src, idx) => {
+                                      const urlKey = normalizeSourceUrlKey(src.url);
+                                      const isHidden = hiddenUrlSet.has(urlKey);
+                                      const isPinned = pinnedUrlSet.has(urlKey);
+                                      return (
+                                        <li
+                                          key={`${candidate.id}-src-${idx}`}
+                                          className={`px-4 py-3 space-y-0.5 ${isHidden ? 'opacity-50' : ''} ${isPinned ? 'bg-[#D97757]/5 border-l-2 border-l-[#D97757]' : ''}`}
+                                        >
+                                          <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div className="text-[10px] font-mono text-[#8E8A82]">
+                                              {src.domain}
+                                              {isPinned && (
+                                                <span className="ml-2 text-[#D97757]">PINNED</span>
+                                              )}
+                                              {isHidden && (
+                                                <span className="ml-2 text-amber-300">HIDDEN</span>
+                                              )}
+                                            </div>
+                                            <div className="flex items-center gap-1.5">
+                                              <button
+                                                type="button"
+                                                onClick={() => handleTogglePinSource(src.url)}
+                                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9.5px] font-mono cursor-pointer ${
+                                                  isPinned
+                                                    ? 'bg-[#D97757]/20 border-[#D97757]/50 text-[#D97757]'
+                                                    : 'bg-[#1A1917] border-[#2E2C27] text-[#8E8A82] hover:text-[#ECEAE4]'
+                                                }`}
+                                                title={isPinned ? 'Unpin source' : 'Pin key source to top'}
+                                              >
+                                                <Pin className="w-2.5 h-2.5" />
+                                                <span>{isPinned ? 'Pinned' : 'Pin'}</span>
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleToggleHideSource(src.url)}
+                                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border bg-[#1A1917] border-[#2E2C27] text-[9.5px] font-mono text-[#8E8A82] hover:text-[#ECEAE4] cursor-pointer"
+                                                title={isHidden ? 'Restore hidden source' : 'Hide noisy source from view and exports'}
+                                              >
+                                                {isHidden ? (
+                                                  <>
+                                                    <Eye className="w-2.5 h-2.5" />
+                                                    <span>Restore</span>
+                                                  </>
+                                                ) : (
+                                                  <>
+                                                    <EyeOff className="w-2.5 h-2.5" />
+                                                    <span>Hide</span>
+                                                  </>
+                                                )}
+                                              </button>
+                                            </div>
+                                          </div>
+                                          <a
+                                            href={src.url}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#ECEAE4] hover:text-[#D97757]"
+                                          >
+                                            <span>{src.title}</span>
+                                            <ExternalLink className="w-3 h-3 opacity-70 shrink-0" />
+                                          </a>
+                                          <div className="text-[10px] font-mono text-[#8E8A82] truncate">
+                                            {src.url}
+                                          </div>
+                                          {src.snippet && (
+                                            <p className="text-xs text-[#B8B4AC] leading-relaxed">
+                                              {src.snippet}
+                                            </p>
+                                          )}
+                                        </li>
+                                      );
+                                    })}
                                 </ul>
                               )}
                             </article>
@@ -1507,30 +2211,82 @@ export default function App() {
                           </div>
                         ) : (
                           <ul className="divide-y divide-[#2A2824]">
-                            {unassignedSources.map((src, idx) => (
-                              <li key={`unassigned-${idx}`} className="p-4 space-y-1">
-                                <div className="text-[10px] font-mono text-[#8E8A82]">
-                                  {src.domain}
-                                </div>
-                                <a
-                                  href={src.url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-1.5 text-sm font-medium text-[#ECEAE4] hover:text-[#D97757]"
-                                >
-                                  <span>{src.title}</span>
-                                  <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-70" />
-                                </a>
-                                <div className="text-[11px] font-mono text-[#8E8A82] truncate">
-                                  {src.url}
-                                </div>
-                                {src.snippet && (
-                                  <p className="text-xs text-[#B8B4AC] leading-relaxed">
-                                    {src.snippet}
-                                  </p>
-                                )}
-                              </li>
-                            ))}
+                            {filterAndSortEvidence(unassignedSources, {
+                                query: evidenceQuery,
+                                category: evidenceCategory,
+                                dateRange: evidenceDateRange,
+                                showHidden: showHiddenSources,
+                                hiddenUrlSet,
+                                pinnedUrlSet,
+                                focus: evidenceFocus,
+                                hitMetaByUrl,
+                              }).map((src, idx) => {
+                                const urlKey = normalizeSourceUrlKey(src.url);
+                                const isHidden = hiddenUrlSet.has(urlKey);
+                                const isPinned = pinnedUrlSet.has(urlKey);
+                                return (
+                                  <li
+                                    key={`unassigned-${idx}`}
+                                    className={`p-4 space-y-1 ${isHidden ? 'opacity-50' : ''} ${isPinned ? 'bg-[#D97757]/5 border-l-2 border-l-[#D97757]' : ''}`}
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="text-[10px] font-mono text-[#8E8A82]">
+                                        {src.domain}
+                                        {isPinned && <span className="ml-2 text-[#D97757]">PINNED</span>}
+                                        {isHidden && <span className="ml-2 text-amber-300">HIDDEN</span>}
+                                      </div>
+                                      <div className="flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleTogglePinSource(src.url)}
+                                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9.5px] font-mono cursor-pointer ${
+                                            isPinned
+                                              ? 'bg-[#D97757]/20 border-[#D97757]/50 text-[#D97757]'
+                                              : 'bg-[#141311] border-[#2E2C27] text-[#8E8A82] hover:text-[#ECEAE4]'
+                                          }`}
+                                        >
+                                          <Pin className="w-2.5 h-2.5" />
+                                          <span>{isPinned ? 'Pinned' : 'Pin'}</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleToggleHideSource(src.url)}
+                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border bg-[#141311] border-[#2E2C27] text-[9.5px] font-mono text-[#8E8A82] hover:text-[#ECEAE4] cursor-pointer"
+                                        >
+                                          {isHidden ? (
+                                            <>
+                                              <Eye className="w-2.5 h-2.5" />
+                                              <span>Restore</span>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <EyeOff className="w-2.5 h-2.5" />
+                                              <span>Hide</span>
+                                            </>
+                                          )}
+                                        </button>
+                                      </div>
+                                    </div>
+                                    <a
+                                      href={src.url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex items-center gap-1.5 text-sm font-medium text-[#ECEAE4] hover:text-[#D97757]"
+                                    >
+                                      <span>{src.title}</span>
+                                      <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                                    </a>
+                                    <div className="text-[11px] font-mono text-[#8E8A82] truncate">
+                                      {src.url}
+                                    </div>
+                                    {src.snippet && (
+                                      <p className="text-xs text-[#B8B4AC] leading-relaxed">
+                                        {src.snippet}
+                                      </p>
+                                    )}
+                                  </li>
+                                );
+                              })}
                           </ul>
                         )
                       )}
@@ -1645,6 +2401,13 @@ export default function App() {
         onClose={() => setSettingsOpen(false)}
         searxngUrl={searxngUrl}
         onChangeSearxngUrl={updateSearxngUrl}
+      />
+
+      <CompareSubjectsModal
+        isOpen={compareModalOpen}
+        onClose={() => setCompareModalOpen(false)}
+        history={history}
+        initialLeftId={result?.id}
       />
 
       <KeyboardShortcutsModal

@@ -118,9 +118,10 @@ test('pivotEmail detects disposable domains, checks Gravatar, and falls back saf
   assert.equal(inferEmailProviderHint(['example-org.mail.protection.outlook.com']), 'Microsoft 365');
   assert.equal(isValidEmailAddress('not-an-email'), null);
 
-  let seenGravatarUrl = '';
+  const seenUrls: string[] = [];
   const mockFetch = (async (input: string | URL | Request) => {
-    seenGravatarUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    seenUrls.push(u);
     return new Response(null, { status: 200 });
   }) as typeof fetch;
 
@@ -137,7 +138,10 @@ test('pivotEmail detects disposable domains, checks Gravatar, and falls back saf
   assert.equal(result.domain, 'mailinator.com');
   assert.equal(result.disposableLikely, true);
   assert.equal(result.gravatarFound, true);
-  assert.match(seenGravatarUrl, /^https:\/\/gravatar\.com\/avatar\/[0-9a-f]{64}\?d=404$/);
+  assert.ok(
+    seenUrls.some((u) => /^https:\/\/gravatar\.com\/avatar\/[0-9a-f]{64}\?d=404$/.test(u)),
+    `Expected Gravatar SHA-256 lookup among: ${seenUrls.join(', ')}`
+  );
   assert.deepEqual(result.mxRecords, []);
   assert.equal(result.providerHint, undefined);
 });
