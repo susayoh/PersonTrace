@@ -246,6 +246,10 @@ const INFRA_HOSTS = new Set([
   'bsky.social','atproto.com','docs.github.com','learn.github.com',
   'help.github.com','github.blog','www.githubstatus.com','githubstatus.com',
   'book.keybase.io','support.google.com','policies.google.com',
+  // Steam profile pages link the store/Valve chrome everywhere; those
+  // are platform footer links, not identity links.
+  'store.steampowered.com','www.valvesoftware.com','valvesoftware.com',
+  'help.steampowered.com',
 ]);
 
 function isIdentityLinkCandidate(url: string, fromUrl: string, fromHtml = false): boolean {

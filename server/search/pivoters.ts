@@ -16,6 +16,7 @@ import {
   sweepUsernameSites,
 } from './coverage';
 import { finalizeTimelineEvents } from './timelineData';
+import { enrichSportsProfiles } from './extendedSources';
 
 const DEFAULT_FETCH_TIMEOUT_MS = 4500;
 const DEFAULT_DNS_TIMEOUT_MS = 4000;
@@ -93,6 +94,10 @@ export interface PivotRequestOptions {
   /** Seed name, used to mark derived-handle hits corroborated or not. */
   seedName?: string;
   derivedFromName?: boolean;
+  /** 'core' sweep for FAST mode; 'all' (default) adds the extended tier. */
+  sweepTier?: 'core' | 'all';
+  /** Overall username-sweep budget in ms (see coverage maxElapsedMs). */
+  sweepBudgetMs?: number;
 }
 
 const DEFAULT_DNS_IMPL: DnsResolverLike = {
@@ -594,7 +599,19 @@ export async function pivotUsername(
           fetchImpl,
           timeoutMs: Math.min(timeoutMs, 3500),
           now: options.now,
-        }).catch(() => [] as UsernamePivotHit[]);
+          tier: options.sweepTier || 'all',
+          maxElapsedMs: options.sweepBudgetMs,
+        })
+          .then((hits) =>
+            // Sports/games stats enrichment (Chess.com ratings, Steam
+            // member-since, LeetCode real name, HackerRank profile).
+            // Runs before corroboration annotation so enriched display
+            // names can corroborate derived handles. AUTO/DEEP only.
+            options.sweepTier === 'core'
+              ? hits
+              : enrichSportsProfiles(hits, { fetchImpl, now: options.now }).catch(() => hits)
+          )
+          .catch(() => [] as UsernamePivotHit[]);
 
   const settled = await Promise.allSettled([
     probeGitHub(),

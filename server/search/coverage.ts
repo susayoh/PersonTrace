@@ -18,8 +18,8 @@ export const COVERAGE_USER_AGENT =
   'PersonTrace-OSINT-Research/1.0 (+https://github.com/susayoh/PersonTrace)';
 
 const DEFAULT_TIMEOUT_MS = 2500;
-const DEFAULT_CONCURRENCY = 24;
-const MAX_BODY_BYTES = 96 * 1024;
+const DEFAULT_CONCURRENCY = 16;
+const MAX_BODY_BYTES = 64 * 1024;
 const CACHE_TTL_FOUND_MS = 6 * 60 * 60 * 1000;
 const CACHE_TTL_UNKNOWN_MS = 10 * 60 * 1000;
 
@@ -30,6 +30,14 @@ export interface CoverageOptions {
   now?: Date;
   /** Restrict the sweep to these site names (tests / fast mode). */
   onlySites?: string[];
+  /** 'core' = FAST-mode subset; 'all' (default) = core + extended tier. */
+  tier?: 'core' | 'all';
+  /**
+   * Overall sweep budget. Sites not started within the budget report
+   * `timeout` (honestly unchecked) instead of stalling the whole trace;
+   * core sites are ordered first so they always get checked.
+   */
+  maxElapsedMs?: number;
 }
 
 interface CacheEntry {
@@ -66,7 +74,7 @@ export function assertFixedHost(template: string, filledUrl: string): boolean {
   }
 }
 
-async function readCapped(resp: Response): Promise<string> {
+async function readCapped(resp: Response, earlyExitMarkers: string[] = []): Promise<string> {
   try {
     const reader = resp.body?.getReader();
     if (!reader) return (await resp.text()).slice(0, MAX_BODY_BYTES);
@@ -81,6 +89,15 @@ async function readCapped(resp: Response): Promise<string> {
         if (total >= MAX_BODY_BYTES) {
           await reader.cancel().catch(() => undefined);
           break;
+        }
+        // Marker detection usually resolves in the first chunks; stop
+        // downloading large profile pages once we know the answer.
+        if (earlyExitMarkers.length) {
+          const soFar = Buffer.concat(chunks).toString('utf8');
+          if (earlyExitMarkers.some((m) => soFar.includes(m))) {
+            await reader.cancel().catch(() => undefined);
+            return soFar;
+          }
         }
       }
     }
@@ -100,8 +117,11 @@ function classifySiteResponse(
   if (status === 401 || status === 403 || status === 429 || status === 503) return 'unknown';
   if (/\/(login|signin|sign-in|signup|register|auth)(\/|\?|$)/i.test(finalUrl)) return 'unknown';
   if (status === 404 || status === 410) return 'not_found';
+  // Soft-404: site redirects missing profiles to a known error path.
+  if (site.notFoundUrlIncludes && finalUrl.includes(site.notFoundUrlIncludes)) return 'not_found';
 
   if (site.detection === 'status') {
+    if (site.notFoundWhen && body.includes(site.notFoundWhen)) return 'not_found';
     if (status >= 200 && status < 300) return 'found';
     return 'unknown';
   }
@@ -149,7 +169,9 @@ async function checkOneSite(
 
   const fetchImpl = opts.fetchImpl || globalThis.fetch;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), opts.timeoutMs);
+  const siteTimeoutMs =
+    site.tier === 'extended' ? Math.min(opts.timeoutMs, 3000) : opts.timeoutMs;
+  const timer = setTimeout(() => controller.abort(), siteTimeoutMs);
   timer.unref?.();
   let hit: UsernamePivotHit;
   try {
@@ -158,9 +180,16 @@ async function checkOneSite(
       signal: controller.signal,
       redirect: 'follow',
     });
-    const body = site.detection === 'status' ? '' : await readCapped(resp);
+    const needsBody =
+      site.detection !== 'status' || Boolean(site.foundWhen || site.notFoundWhen);
+    const body = needsBody
+      ? await readCapped(
+          resp,
+          [site.foundWhen, site.notFoundWhen].filter((m): m is string => Boolean(m))
+        )
+      : '';
     // Drain/cancel status-only bodies so sockets are released promptly.
-    if (site.detection === 'status') await resp.body?.cancel().catch(() => undefined);
+    if (!needsBody) await resp.body?.cancel().catch(() => undefined);
     const status = classifySiteResponse(site, resp.status, resp.url || checkUrl, body);
     hit = { ...base, status, ...extractRichFields(site.name, body) };
   } catch (err) {
@@ -170,10 +199,16 @@ async function checkOneSite(
     clearTimeout(timer);
   }
 
-  sweepCache.set(cacheKey, {
-    hit,
-    expiresAt: nowMs + (hit.status === 'found' || hit.status === 'not_found' ? CACHE_TTL_FOUND_MS : CACHE_TTL_UNKNOWN_MS),
-  });
+  // Timeout/error are transient (often local egress saturation), not
+  // evidence about the site — never cache them, so a warm re-trace
+  // retries exactly the sites that didn't answer.
+  if (hit.status === 'found' || hit.status === 'not_found' || hit.status === 'unknown') {
+    sweepCache.set(cacheKey, {
+      hit,
+      expiresAt:
+        nowMs + (hit.status === 'unknown' ? CACHE_TTL_UNKNOWN_MS : CACHE_TTL_FOUND_MS),
+    });
+  }
   return hit;
 }
 
@@ -209,21 +244,29 @@ function extractRichFields(
         bio: str(data.description),
         avatarUrl: str(data.avatar, 500),
         createdAt: iso(data.createdAt),
-        publicMetrics:
-          typeof data.followersCount === 'number'
-            ? { followers: data.followersCount }
-            : undefined,
+        publicMetrics: {
+          ...(typeof data.followersCount === 'number' ? { followers: data.followersCount } : {}),
+          ...(typeof data.followsCount === 'number' ? { following: data.followsCount } : {}),
+          ...(typeof data.postsCount === 'number' ? { posts: data.postsCount } : {}),
+        },
       };
     case 'Mastodon.social':
+    case 'Mastodon.online':
+    case 'Fosstodon':
+    case 'Hachyderm':
+    case 'Infosec Exchange':
+    case 'mstdn.social':
+    case 'Pixelfed':
       return {
         displayName: str(data.display_name, 80),
         bio: str(typeof data.note === 'string' ? data.note.replace(/<[^>]+>/g, ' ') : undefined),
         avatarUrl: str(data.avatar, 500),
         createdAt: iso(data.created_at),
-        publicMetrics:
-          typeof data.followers_count === 'number'
-            ? { followers: data.followers_count }
-            : undefined,
+        publicMetrics: {
+          ...(typeof data.followers_count === 'number' ? { followers: data.followers_count } : {}),
+          ...(typeof data.following_count === 'number' ? { following: data.following_count } : {}),
+          ...(typeof data.statuses_count === 'number' ? { posts: data.statuses_count } : {}),
+        },
       };
     case 'Chess.com':
       return {
@@ -233,12 +276,85 @@ function extractRichFields(
         publicMetrics:
           typeof data.followers === 'number' ? { followers: data.followers } : undefined,
       };
-    case 'Lichess':
+    case 'Lichess': {
+      const perfs = (data.perfs || {}) as Record<string, Record<string, unknown>>;
+      const ratings = ['rapid', 'blitz', 'bullet', 'classical']
+        .map((k) => perfs[k]?.rating)
+        .filter((v): v is number => typeof v === 'number');
       return {
         displayName: str((data.profile as Record<string, unknown> | undefined)?.realName, 80),
         bio: str((data.profile as Record<string, unknown> | undefined)?.bio),
         createdAt: iso(data.createdAt),
+        publicMetrics: ratings.length ? { rating: Math.max(...ratings) } : undefined,
       };
+    }
+    case 'Lemmy.world': {
+      const person = ((data.person_view as Record<string, unknown> | undefined)?.person || {}) as Record<string, unknown>;
+      const counts = ((data.person_view as Record<string, unknown> | undefined)?.counts || {}) as Record<string, unknown>;
+      return {
+        displayName: str(person.display_name, 80) || str(person.name, 60),
+        bio: str(person.bio),
+        avatarUrl: str(person.avatar, 500),
+        createdAt: iso(person.published),
+        publicMetrics:
+          typeof counts.post_count === 'number' ? { posts: counts.post_count } : undefined,
+      };
+    }
+    case 'Farcaster': {
+      const user = ((data.result as Record<string, unknown> | undefined)?.user || {}) as Record<string, unknown>;
+      const profile = (user.profile || {}) as Record<string, unknown>;
+      const bioObj = (profile.bio || {}) as Record<string, unknown>;
+      const pfp = (user.pfp || {}) as Record<string, unknown>;
+      return {
+        displayName: str(user.displayName, 80),
+        bio: str(bioObj.text),
+        avatarUrl: str(pfp.url, 500),
+        outboundLinks: typeof profile.url === 'string' && /^https?:\/\//i.test(profile.url) ? [profile.url] : undefined,
+        publicMetrics: {
+          ...(typeof user.followerCount === 'number' ? { followers: user.followerCount } : {}),
+          ...(typeof user.followingCount === 'number' ? { following: user.followingCount } : {}),
+        },
+      };
+    }
+    case 'Duolingo': {
+      const user = Array.isArray(data.users) ? (data.users[0] as Record<string, unknown>) : undefined;
+      if (!user) return {};
+      return {
+        displayName: str(user.name, 80),
+        avatarUrl: typeof user.picture === 'string' ? `https:${user.picture}/xxlarge` : undefined,
+        publicMetrics:
+          typeof user.totalXp === 'number' ? { totalXp: user.totalXp } : undefined,
+      };
+    }
+    case 'Audius': {
+      const user = (data.data || {}) as Record<string, unknown>;
+      const pic = (user.profile_picture || {}) as Record<string, unknown>;
+      return {
+        displayName: str(user.name, 80),
+        bio: str(user.bio),
+        avatarUrl: str(pic['150x150'] || pic['480x480'], 500),
+        publicMetrics:
+          typeof user.follower_count === 'number' ? { followers: user.follower_count } : undefined,
+      };
+    }
+    case 'Kick': {
+      const user = (data.user || {}) as Record<string, unknown>;
+      return {
+        displayName: str(user.username, 60),
+        bio: str(user.bio),
+        avatarUrl: str(user.profile_pic, 500),
+        publicMetrics:
+          typeof data.followers_count === 'number' ? { followers: data.followers_count } : undefined,
+      };
+    }
+    case 'crates.io': {
+      const user = (data.user || {}) as Record<string, unknown>;
+      return { displayName: str(user.name, 80) || str(user.login, 60), avatarUrl: str(user.avatar, 500) };
+    }
+    case 'RubyGems':
+      return { displayName: str(data.handle, 60) };
+    case 'Hex.pm':
+      return { displayName: str(data.full_name, 80) || str(data.username, 60) };
     case 'Codeforces': {
       const user = Array.isArray(data.result) ? (data.result[0] as Record<string, unknown>) : undefined;
       if (!user) return {};
@@ -316,14 +432,33 @@ export async function sweepUsernameSites(
   const checkedAt = (options.now || new Date()).toISOString();
   const sites = options.onlySites
     ? USERNAME_SITES.filter((s) => options.onlySites!.includes(s.name))
-    : USERNAME_SITES;
+    : options.tier === 'core'
+      ? USERNAME_SITES.filter((s) => s.tier !== 'extended')
+      : USERNAME_SITES;
 
   const results: UsernamePivotHit[] = new Array(sites.length);
+  const startedAt = Date.now();
+  const budgetMs =
+    options.maxElapsedMs && options.maxElapsedMs > 0 ? options.maxElapsedMs : 14000;
   let next = 0;
   const workers = Array.from({ length: Math.min(concurrency, sites.length) }, async () => {
     for (;;) {
       const idx = next++;
       if (idx >= sites.length) return;
+      if (Date.now() - startedAt > budgetMs) {
+        // Out of budget: report honestly as unchecked-in-time rather
+        // than guessing or stalling the trace. Core sites come first
+        // in the dataset, so the extended tail absorbs the cut.
+        results[idx] = {
+          platform: sites[idx].name,
+          handle,
+          url: fillTemplate(sites[idx].profileUrl, handle),
+          status: 'timeout',
+          category: sites[idx].category,
+          checkedAt,
+        };
+        continue;
+      }
       results[idx] = await checkOneSite(sites[idx], handle, { ...options, timeoutMs }, checkedAt);
     }
   });
@@ -376,6 +511,59 @@ export interface NameSourceHit {
   domain: string;
   engine: string;
   publishedDate?: string;
+  /** 0-100; ordering/cap survival so niche sources don't drown core ones. */
+  importance?: number;
+  /** academic | business | creative | news | government | identity | archive */
+  category?: string;
+}
+
+/**
+ * Shared guarded fetch for fixed-host public APIs (extendedSources.ts).
+ * Callers build URLs only from fixed hosts + encoded user input; this
+ * helper adds timeout, identifying UA, and a capped body read.
+ */
+export async function fetchPublicText(
+  url: string,
+  opts: CoverageOptions,
+  timeoutMs: number,
+  init: { method?: string; body?: string; headers?: Record<string, string> } = {}
+): Promise<{ status: number; text: string } | null> {
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+  try {
+    const resp = await fetchImpl(url, {
+      method: init.method || 'GET',
+      body: init.body,
+      headers: {
+        'User-Agent': COVERAGE_USER_AGENT,
+        Accept: 'application/json, text/xml;q=0.8, */*;q=0.5',
+        ...(init.headers || {}),
+      },
+      signal: controller.signal,
+    });
+    return { status: resp.status, text: await readCapped(resp) };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchPublicJson(
+  url: string,
+  opts: CoverageOptions,
+  timeoutMs: number,
+  init: { method?: string; body?: string; headers?: Record<string, string> } = {}
+): Promise<unknown | null> {
+  const result = await fetchPublicText(url, opts, timeoutMs, init);
+  if (!result || result.status < 200 || result.status >= 300) return null;
+  try {
+    return JSON.parse(result.text) as unknown;
+  } catch {
+    return null;
+  }
 }
 
 async function fetchJson(
@@ -383,22 +571,7 @@ async function fetchJson(
   opts: CoverageOptions,
   timeoutMs: number
 ): Promise<unknown | null> {
-  const fetchImpl = opts.fetchImpl || globalThis.fetch;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  timer.unref?.();
-  try {
-    const resp = await fetchImpl(url, {
-      headers: { 'User-Agent': COVERAGE_USER_AGENT, Accept: 'application/json' },
-      signal: controller.signal,
-    });
-    if (!resp.ok) return null;
-    return JSON.parse(await readCapped(resp)) as unknown;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+  return fetchPublicJson(url, opts, timeoutMs);
 }
 
 /**
@@ -407,12 +580,18 @@ async function fetchJson(
  * sources that make a name-only seed produce more than generic web hits —
  * and several carry real dates for the timeline.
  */
+const nameSourceCache = new Map<string, { hits: NameSourceHit[]; expiresAt: number }>();
+
 export async function lookupNameSources(
   fullName: string,
   options: CoverageOptions = {}
 ): Promise<NameSourceHit[]> {
   const name = (fullName || '').trim();
   if (name.length < 3) return [];
+  const cacheKey = name.toLowerCase();
+  const nowMs = (options.now || new Date()).getTime();
+  const cached = nameSourceCache.get(cacheKey);
+  if (cached && cached.expiresAt > nowMs && !options.fetchImpl) return cached.hits;
   const timeoutMs = options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : 4000;
   const q = encodeURIComponent(name);
 
@@ -553,6 +732,9 @@ export async function lookupNameSources(
       seen.add(hit.url);
       out.push(hit);
     }
+  }
+  if (out.length && !options.fetchImpl) {
+    nameSourceCache.set(cacheKey, { hits: out, expiresAt: nowMs + 60 * 60 * 1000 });
   }
   return out;
 }
