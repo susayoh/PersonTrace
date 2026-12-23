@@ -161,3 +161,36 @@ test('buildEntityGraph populates extracted @handles and top source_domain nodes 
   assert.ok(graph.nodes.some((n) => n.id === 'source_domain:britannica.com'));
 });
 
+
+test('buildEntityGraph incorporates identity links with verified flags and provenance', () => {
+  const pivots: PivotBundle = {
+    usernames: [{
+      platform: 'GitHub', handle: 'janedoe', url: 'https://github.com/janedoe',
+      status: 'found', corroborated: true, checkedAt: '2026-01-01T00:00:00Z',
+    }],
+    timelineEvents: [],
+    identityGraph: {
+      nodes: [
+        { id: 'a', url: 'https://github.com/janedoe', platform: 'GitHub', handle: 'janedoe', label: 'GitHub', depth: 1, corroborated: true },
+        { id: 'b', url: 'https://janedoe.dev', platform: 'Website', label: 'janedoe.dev', depth: 2, corroborated: true, discoveredFrom: 'https://github.com/janedoe' },
+        { id: 'c', url: 'https://mastodon.social/@janedoe', platform: 'Mastodon', handle: 'janedoe', label: 'Mastodon', depth: 2, corroborated: false, discoveredFrom: 'https://janedoe.dev' },
+      ],
+      links: [
+        { id: 'l1', fromUrl: 'https://github.com/janedoe', toUrl: 'https://janedoe.dev', kind: 'rel_me', verified: true, detail: 'Bidirectional rel=me' },
+        { id: 'l2', fromUrl: 'https://janedoe.dev', toUrl: 'https://mastodon.social/@janedoe', kind: 'bio_link', verified: false, detail: 'One-way bio link' },
+      ],
+      expandedFromCount: 1, truncated: false,
+      budget: { maxDepth: 2, maxNodes: 40, maxLinks: 80, maxElapsedMs: 9000 },
+      checkedAt: '2026-01-01T00:00:00Z',
+    },
+  };
+  const graph = buildEntityGraph('Jane Doe', [], pivots);
+  const site = graph.nodes.find((n) => n.id === 'domain:janedoe.dev');
+  assert.equal(site?.verified, true);
+  assert.equal(site?.depth, 2);
+  assert.match(site?.provenance || '', /github\.com/);
+  const verified = graph.edges.find((e) => e.relation === 'rel_me');
+  assert.equal(verified?.verified, true);
+  const unverified = graph.edges.find((e) => e.relation === 'bio_link');
+  assert.equal(unverified?.verified, false);
+});

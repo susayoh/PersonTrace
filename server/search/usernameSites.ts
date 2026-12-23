@@ -129,7 +129,7 @@ export const USERNAME_SITES: UsernameSite[] = [
   { name: 'ORCID', category: 'academic', profileUrl: 'https://orcid.org/{handle}', detection: 'status', handlePattern: /^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$/ },
   { name: 'Internet Archive', category: 'community', profileUrl: 'https://archive.org/details/@{handle}', detection: 'status' },
   { name: 'OpenStreetMap', category: 'community', profileUrl: 'https://www.openstreetmap.org/user/{handle}', detection: 'status' },
-  { name: 'Wikipedia', category: 'community', profileUrl: 'https://en.wikipedia.org/wiki/User:{handle}', checkUrl: 'https://en.wikipedia.org/w/api.php?action=query&list=users&ususers={handle}&format=json', detection: 'api', foundWhen: '"userid"', notFoundWhen: '"missing"' },
+  { name: 'Wikipedia', category: 'community', profileUrl: 'https://en.wikipedia.org/wiki/User:{handle}', checkUrl: 'https://en.wikipedia.org/w/api.php?action=query&list=users&ususers={handle}&usprop=registration&format=json', detection: 'api', foundWhen: '"userid"', notFoundWhen: '"missing"' },
   { name: 'eBay', category: 'community', profileUrl: 'https://www.ebay.com/usr/{handle}', detection: 'string', notFoundWhen: 'User ID invalid' },
   { name: 'Etsy', category: 'community', profileUrl: 'https://www.etsy.com/shop/{handle}', detection: 'status' },
   { name: 'Gumroad', category: 'community', profileUrl: 'https://{handle}.gumroad.com/', detection: 'status', handlePattern: SUBDOMAIN_HANDLE },

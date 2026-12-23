@@ -255,6 +255,7 @@ function extractRichFields(
         displayName: str(data.fullname, 80),
         bio: str(data.details),
         avatarUrl: str(data.avatarUrl, 500),
+        createdAt: iso(data.createdAt),
       };
     case 'Docker Hub':
       return { displayName: str(data.full_name, 80), createdAt: iso(data.date_joined) };
@@ -263,9 +264,39 @@ function extractRichFields(
     case 'Codewars':
       return {
         displayName: str(data.name, 80),
+        createdAt: iso(data.memberSince),
         publicMetrics:
           typeof data.honor === 'number' ? { honor: data.honor } : undefined,
       };
+    case 'Keybase': {
+      const them = Array.isArray(data.them) ? (data.them[0] as Record<string, unknown> | undefined) : undefined;
+      const basics = them?.basics as Record<string, unknown> | undefined;
+      const profile = them?.profile as Record<string, unknown> | undefined;
+      if (!basics) return {};
+      return {
+        displayName: str(profile?.full_name, 80) || str(basics.username, 60),
+        bio: str(profile?.bio),
+        createdAt: iso(basics.ctime),
+      };
+    }
+    case 'Speedrun.com': {
+      const user = data.data as Record<string, unknown> | undefined;
+      const names = user?.names as Record<string, unknown> | undefined;
+      if (!user) return {};
+      return {
+        displayName: str(names?.international, 80),
+        createdAt: iso(user.signup),
+      };
+    }
+    case 'Wikipedia': {
+      const users = (data.query as Record<string, unknown> | undefined)?.users;
+      const user = Array.isArray(users) ? (users[0] as Record<string, unknown> | undefined) : undefined;
+      if (!user || user.missing !== undefined) return {};
+      return {
+        displayName: str(user.name, 80),
+        createdAt: iso(user.registration),
+      };
+    }
     default:
       return {};
   }

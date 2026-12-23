@@ -433,6 +433,8 @@ export interface DomainPivotResult {
 }
 
 export type TimelineEventCategory =
+  | 'life_event'
+  | 'career'
   | 'account_created'
   | 'domain_registered'
   | 'web_mention'
@@ -448,6 +450,33 @@ export interface TimelineEvent {
   sourceUrl: string;
   candidateId?: string;
   confidence: number;
+  /** 0-100; drives major-event labeling and cap survival. */
+  importance?: number;
+  /** Provenance label, e.g. "Wikidata", "Wayback CDX", "SearXNG". */
+  source?: string;
+  /** End of a dated range (role/employer/education), when known. */
+  endDate?: string;
+}
+
+/**
+ * An organization the subject is affiliated with (employer, founded/owned
+ * company, board/member affiliation, school). Sourced only from a
+ * corroborated candidate or a confidently matched Wikidata entity.
+ */
+export interface OrganizationEntity {
+  id: string;
+  name: string;
+  /** Relationship kind: founded | owner | employer | position | member | educated_at | affiliated */
+  relation: string;
+  /** Human edge label, e.g. "CEO of", "Founded", "Employed by". */
+  relationLabel: string;
+  startDate?: string;
+  endDate?: string;
+  sourceUrl: string;
+  source: string;
+  confidence: number;
+  wikidataId?: string;
+  aliases?: string[];
 }
 
 export interface PivotBundle {
@@ -456,6 +485,7 @@ export interface PivotBundle {
   domain?: DomainPivotResult;
   timelineEvents: TimelineEvent[];
   identityGraph?: IdentityGraph;
+  organizations?: OrganizationEntity[];
 }
 
 export type IdentityLinkKind =
@@ -567,6 +597,7 @@ export interface PersonTraceHistoryRecord {
 export type GraphNodeType =
   | 'seed'
   | 'candidate'
+  | 'organization'
   | 'username'
   | 'email'
   | 'domain'
@@ -579,6 +610,15 @@ export interface EntityGraphNode {
   confidence?: number;
   url?: string;
   meta?: string;
+  avatarUrl?: string;
+  /** 0-100 visual importance; drives node size and label priority. */
+  importance?: number;
+  /** Identity verified by a bidirectional/proof link. */
+  verified?: boolean;
+  /** Identity-expansion depth (1 = direct, 2 = followed link). */
+  depth?: number;
+  /** Human-readable provenance, e.g. "Linked from github.com/…". */
+  provenance?: string;
 }
 
 export interface EntityGraphEdge {
@@ -586,6 +626,9 @@ export interface EntityGraphEdge {
   target: string;
   relation: string;
   weight: number;
+  /** Verified identity link (solid) vs unverified lead (dashed). */
+  verified?: boolean;
+  detail?: string;
 }
 
 export interface CaseSnapshot {

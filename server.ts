@@ -86,6 +86,12 @@ import {
   identityGraphToPivotHits,
 } from './server/search/identityGraph';
 import { lookupCommonCrawl } from './server/search/commonCrawl';
+import {
+  lookupWikidataTimeline,
+  lookupWaybackFirstCaptures,
+  type WikidataTimelineResult,
+} from './server/search/timelineData';
+import type { OrganizationEntity, TimelineEvent } from './src/types/persontrace';
 import { WatchlistStore, runDueWatchlist } from './server/services/watchlist';
 import type { IdentityGraph, UsernamePivotHit } from './src/types/persontrace';
 import { globalCacheManager } from './server/services/cacheManager';
@@ -984,6 +990,10 @@ async function executePersonTracePipeline(
     let partialEmail: Awaited<ReturnType<typeof pivotEmail>> | undefined;
     let partialDomain: Awaited<ReturnType<typeof pivotDomain>> | undefined;
     let identityGraph: IdentityGraph | undefined;
+    let wikidataTimeline: WikidataTimelineResult | null = null;
+    let waybackEvents: Array<Omit<TimelineEvent, 'id'>> = [];
+    const extraTimelineEvents = () => [...(wikidataTimeline?.events || []), ...waybackEvents];
+    const organizationsNow = (): OrganizationEntity[] => wikidataTimeline?.organizations || [];
     let partialCount = 0;
     const emitPartial = () => {
       if (!onPartial || abortSignal?.aborted) return;
@@ -992,7 +1002,7 @@ async function executePersonTracePipeline(
       const timeline = extractTimelineEvents(
         { usernames: partialUsernameHits, email: partialEmail, domain: partialDomain },
         { querySeed: primaryQuery, candidates: [], unassignedSources: [] },
-        { datedSources: hits }
+        { datedSources: hits, extraEvents: extraTimelineEvents() }
       );
       onPartial({
         id: traceId,
@@ -1013,6 +1023,7 @@ async function executePersonTracePipeline(
           domain: partialDomain,
           timelineEvents: timeline,
           identityGraph,
+          organizations: organizationsNow(),
         },
         dHashStatus: {
           hasPhoto, dHashHex,
@@ -1108,6 +1119,41 @@ async function executePersonTracePipeline(
     const nameSourcesTask = seed.fullName
       ? withDeadline(lookupNameSources(seed.fullName), 6000, [])
       : Promise.resolve([]);
+    // Structured life/career facts + organizations from Wikidata, matched
+    // generically by name -> human entity. No match = no extra data.
+    const wikidataTask = seed.fullName
+      ? withDeadline(lookupWikidataTimeline(seed.fullName).catch(() => null), 15000, null)
+      : Promise.resolve(null);
+    // First Wayback captures for corroborated profiles + seed domain.
+    const waybackTask = usernamePivotTask.then(async (sweepHits) => {
+      const profileUrls = sweepHits
+        .filter((h) => h.status === 'found' && (!h.derivedFromName || h.corroborated))
+        .map((h) => h.url);
+      const domainUrl = domainPivotTarget && normalizeDomain(domainPivotTarget)
+        ? `https://${normalizeDomain(domainPivotTarget)}`
+        : undefined;
+      const urls = Array.from(new Set([...(domainUrl ? [domainUrl] : []), ...profileUrls]));
+      if (!urls.length) return [];
+      const captures = await withDeadline(
+        lookupWaybackFirstCaptures(urls, { maxUrls: 16 }).catch(() => []),
+        9000,
+        []
+      );
+      return captures.map((c) => {
+        let host = c.url;
+        try { host = new URL(c.url).hostname.replace(/^www\./, ''); } catch { /* keep */ }
+        return {
+          date: c.date,
+          precision: 'day' as const,
+          category: 'other' as const,
+          label: `First Wayback capture: ${host}`,
+          sourceUrl: c.snapshotUrl,
+          confidence: 86,
+          importance: 50,
+          source: 'Wayback CDX',
+        };
+      });
+    });
     const emailPivotTask = seed.email
       ? pivotEmail(seed.email).catch(() => undefined)
       : Promise.resolve(undefined);
@@ -1255,6 +1301,14 @@ async function executePersonTracePipeline(
         }
       }),
       identityTask,
+      tracked(wikidataTask, (result) => {
+        wikidataTimeline = result;
+        if (result) enginesUsed.add('Wikidata Timeline');
+      }),
+      tracked(waybackTask, (events) => {
+        waybackEvents = events;
+        if (events.length) enginesUsed.add('Wayback CDX');
+      }),
     ]);
 
     emit('search', 'done', 'Multi-engine web search complete');
@@ -1360,7 +1414,7 @@ async function executePersonTracePipeline(
         domain: domainPivotResult,
       },
       { querySeed: primaryQuery, candidates: [], unassignedSources: rawSourcesForDisambiguation },
-      { datedSources: hits }
+      { datedSources: hits, extraEvents: extraTimelineEvents() }
     );
     if (onPartial) {
       onPartial({
@@ -1389,6 +1443,7 @@ async function executePersonTracePipeline(
           domain: domainPivotResult,
           timelineEvents: preliminaryTimeline,
           identityGraph,
+          organizations: organizationsNow(),
         },
         dHashStatus: {
           hasPhoto,
@@ -1590,7 +1645,7 @@ async function executePersonTracePipeline(
         domain: domainPivotResult,
       },
       disambiguation,
-      { datedSources: hits }
+      { datedSources: hits, extraEvents: extraTimelineEvents() }
     );
     const pivots: PivotBundle = {
       usernames: partialUsernameHits.length > 0 ? partialUsernameHits : usernamePivotHits,
@@ -1598,6 +1653,7 @@ async function executePersonTracePipeline(
       domain: domainPivotResult,
       timelineEvents,
       identityGraph,
+      organizations: organizationsNow(),
     };
 
     // 5. Persist lightweight text query summary in two-tier server cache
