@@ -333,7 +333,7 @@ function createPersonTracePdfDoc(
   doc.setFontSize(9.5);
   doc.setTextColor(45, 42, 39);
   const summaryLines: string[] = doc.splitTextToSize(
-    selectedCandidate?.summary || bundle.summary || 'No summary generated.',
+    bundle.synthesisReport ? [bundle.synthesisReport.headline, ...bundle.synthesisReport.findings.map((f) => `- ${f.text}`), ...(bundle.synthesisReport.unknowns.length ? [`Unknowns: ${bundle.synthesisReport.unknowns.join(' ')}`] : []), `Coverage: ${bundle.synthesisReport.coverage.note}`].join('\n') : selectedCandidate?.summary || bundle.summary || 'No summary generated.',
     maxWidth
   );
   ensureSpace(summaryLines.length * 13 + 12);
@@ -391,11 +391,11 @@ function createPersonTracePdfDoc(
     const hasEmailPivot = Boolean(bundle.pivots.email);
     const hasDomainPivot = Boolean(bundle.pivots.domain);
     if (foundUsers.length > 0 || hasEmailPivot || hasDomainPivot) {
-      drawSection('Verified Identifier Pivots');
+      drawSection('Identifier Pivots (corroborated first; leads labeled)');
       const pivotLines: string[] = [];
       for (const u of foundUsers) {
         pivotLines.push(
-          `[${u.platform}] @${u.handle}  |  ${u.url}${u.createdAt ? `  |  Created ${u.createdAt.slice(0, 10)}` : ''}`
+          `[${(u.derivedFromName && !u.corroborated) || (u.expansionDepth === 2 && !u.corroborated) ? 'LEAD ' : ''}${u.platform}] @${u.handle}  |  ${u.url}${u.createdAt ? `  |  Created ${u.createdAt.slice(0, 10)}` : ''}`
         );
       }
       if (bundle.pivots.email) {
@@ -413,7 +413,7 @@ function createPersonTracePdfDoc(
       for (const pl of pivotLines) {
         const wrapped: string[] = doc.splitTextToSize(pl, maxWidth - 16);
         const boxH = wrapped.length * 10.5 + 9;
-        ensureSpace(boxH + 4, 'Verified Identifier Pivots');
+        ensureSpace(boxH + 4, 'Identifier Pivots');
         doc.setFillColor(246, 243, 238);
         doc.setDrawColor(218, 214, 206);
         doc.setLineWidth(0.5);

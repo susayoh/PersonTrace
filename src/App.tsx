@@ -1112,7 +1112,7 @@ export default function App() {
                     Public-Footprint Seed Input
                   </h2>
                   <p className="text-xs text-[#A6A29A] mt-0.5">
-                    Combine any public identifier below with an optional profile photo for 64-bit dHash caching, multi-engine grounding, and entity disambiguation.
+                    Name alone works, but name + alias/domain/photo corroborates far better. FAST checks core sources; AUTO adds the full 170-site sweep and extended APIs; DEEP spends longer on expansion and retries.
                   </p>
                 </div>
 
@@ -1311,7 +1311,7 @@ export default function App() {
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <span className="text-[11px] font-mono text-[#8E8A82]">
-                  Pipeline: SearXNG / SerpApi / Serper + gemini-3.5-flash-lite Grounding &amp; Disambiguation
+                  Providers run only when configured — check Settings for readiness. Missing Gemini/Serper keys reduce synthesis and Lens quality, not core pivots.
                 </span>
                 <div className="flex items-center gap-2">
                   {isSearching && (
@@ -1579,13 +1579,40 @@ export default function App() {
                           {result.subjectDescription || selectedCandidate?.subjectDescription}
                         </p>
                       )}
-                      <p className="text-sm text-[#C8C4BC] leading-relaxed whitespace-pre-line pt-0.5">
-                        {result.summary}
-                      </p>
+                      {result.synthesisReport ? (
+                        <div className="space-y-2 pt-0.5" data-testid="synthesis-report">
+                          <p className="text-xs font-mono text-[#D6D2C9]">{result.synthesisReport.headline}</p>
+                          <ul className="space-y-1.5 text-sm text-[#C8C4BC] leading-relaxed">
+                            {result.synthesisReport.findings.map((f, i) => (
+                              <li key={i} className="flex gap-2">
+                                <span className={`mt-1.5 h-1.5 w-1.5 rounded-full shrink-0 ${f.strength === 'strong' ? 'bg-emerald-400' : f.strength === 'moderate' ? 'bg-amber-400' : 'bg-[#8E8A82]'}`} />
+                                <span>{f.text}{' '}
+                                  {f.citations.map((c, ci) => (
+                                    <a key={`${c.url}-${ci}`} href={c.url} target="_blank" rel="noopener noreferrer" className="text-[11px] font-mono text-sky-300 hover:underline">[{c.title.slice(0, 28)}]</a>
+                                  ))}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                          {result.synthesisReport.contradictions.length > 0 && (
+                            <div className="text-xs text-amber-200/90"><span className="font-mono uppercase">Ambiguity:</span> {result.synthesisReport.contradictions.join(' ')}</div>
+                          )}
+                          {result.synthesisReport.unknowns.length > 0 && (
+                            <div className="text-xs text-[#A6A29A]"><span className="font-mono uppercase">Unknowns:</span> {result.synthesisReport.unknowns.join(' ')}</div>
+                          )}
+                          <div className={`text-[11px] font-mono ${result.synthesisReport.coverage.degraded ? 'text-amber-300' : 'text-[#8E8A82]'}`}>
+                            Coverage: {result.synthesisReport.coverage.note}
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="text-sm text-[#C8C4BC] leading-relaxed whitespace-pre-line pt-0.5">{result.summary}</p>
+                      )}
                     </div>
                   </div>
                   {result.queriesExecuted.length > 0 && (
-                    <div className="pt-2 border-t border-[#2E2C27] flex flex-wrap gap-1.5">
+                    <details className="pt-2 border-t border-[#2E2C27]">
+                      <summary className="cursor-pointer text-[11px] font-mono text-[#8E8A82] hover:text-[#ECEAE4]">Queries executed ({result.queriesExecuted.length})</summary>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
                       {result.queriesExecuted.map((q) => (
                         <code
                           key={q}
@@ -1594,7 +1621,8 @@ export default function App() {
                           {q}
                         </code>
                       ))}
-                    </div>
+                      </div>
+                    </details>
                   )}
                 </div>
 
@@ -1968,6 +1996,11 @@ export default function App() {
                                       )}
                                       <p className="text-xs text-[#C8C4BC] leading-relaxed">
                                         {candidate.summary || 'Corroborated public-footprint cluster.'}
+                                      </p>
+                                      <p className="text-[11px] text-[#A6A29A] leading-relaxed">
+                                        Why ~{candidate.confidence}%: {candidate.sources.length} linked source(s), {candidate.signals.length} signal(s)
+                                        {candidate.signals.length ? ` (${candidate.signals.slice(0,3).map((x)=>x.type.replaceAll('_',' ')).join(', ')})` : ''}
+                                        {candidate.confidence < 65 ? '. Below high confidence — corroborate with another identifier before relying on this cluster.' : '. Still an estimate; verify signals before relying on it.'}
                                       </p>
                                     </div>
                                   </div>

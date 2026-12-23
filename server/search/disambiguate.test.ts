@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { GoogleGenAI } from '@google/genai';
 import {
+  buildDeterministicFallbackDisambiguation,
   buildFallbackDisambiguation,
   disambiguateResults,
   formatQuerySeed,
@@ -288,4 +289,33 @@ test('buildFallbackDisambiguation drops entries without a URL', () => {
   assert.equal(fallback.candidates.length, 0);
   assert.equal(fallback.unassignedSources.length, 1);
   assert.equal(fallback.unassignedSources[0].url, SAMPLE_SOURCES[0].url);
+});
+
+test('duplicate same-title sources do not manufacture a candidate', () => {
+  const dup = (n: number) => ({
+    title: 'Zorina Quillfeather — ORCID',
+    url: `https://orcid.org/search?q=${n}`,
+    snippet: 'Zorina Quillfeather ORCID record',
+    domain: 'orcid.org',
+  });
+  const result = buildDeterministicFallbackDisambiguation(
+    { fullName: 'Zorina Quillfeather' },
+    [dup(1), dup(2), dup(3)]
+  );
+  assert.equal(result.candidates.length, 0);
+  assert.equal(result.unassignedSources.length, 1);
+});
+
+test('same-domain name-only records (distinct ORCID iDs) stay unassigned', () => {
+  const rec = (id: string) => ({
+    title: `Zorina Quillfeather — ORCID ${id}`,
+    url: `https://orcid.org/${id}`,
+    snippet: 'ORCID public record match for this name.',
+    domain: 'orcid.org',
+  });
+  const result = buildDeterministicFallbackDisambiguation(
+    { fullName: 'Zorina Quillfeather' },
+    [rec('0000-0001-6315-1672'), rec('0000-0001-7976-1280'), rec('0000-0001-7473-2501')]
+  );
+  assert.equal(result.candidates.length, 0);
 });

@@ -665,6 +665,8 @@ export async function pivotUsername(
     .sort(
       (a, b) =>
         (statusRank[a.status] ?? 5) - (statusRank[b.status] ?? 5) ||
+        Number(b.corroborated === true) - Number(a.corroborated === true) ||
+        Number(Boolean(b.displayName || b.bio)) - Number(Boolean(a.displayName || a.bio)) ||
         a.platform.localeCompare(b.platform)
     );
 }

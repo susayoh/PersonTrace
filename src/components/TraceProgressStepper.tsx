@@ -56,7 +56,7 @@ export const TraceProgressStepper: React.FC<TraceProgressStepperProps> = ({
           </span>
           {hasPartialResults && (
             <span className="text-[10px] text-emerald-300">
-              Preliminary hits loaded · finalizing Gemini…
+              Preliminary results loaded · finalizing…
             </span>
           )}
         </div>
@@ -76,7 +76,7 @@ export const TraceProgressStepper: React.FC<TraceProgressStepperProps> = ({
         </div>
       </div>
 
-      <ol className="grid grid-cols-1 sm:grid-cols-6 gap-2">
+      <ol className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2">
         {STAGE_ORDER.map(({ id, label }) => {
           const state = stages[id] || { status: 'pending' };
           const isActive = state.status === 'active';
@@ -108,10 +108,10 @@ export const TraceProgressStepper: React.FC<TraceProgressStepperProps> = ({
                 <span
                   className={
                     isActive
-                      ? 'text-[#ECEAE4] font-semibold truncate'
+                      ? 'text-[#ECEAE4] font-semibold'
                       : isDone
-                        ? 'text-emerald-200 truncate'
-                        : 'text-[#8E8A82] truncate'
+                        ? 'text-emerald-200'
+                        : 'text-[#8E8A82]'
                   }
                 >
                   {label}

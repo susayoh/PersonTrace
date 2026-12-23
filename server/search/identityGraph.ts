@@ -60,10 +60,11 @@ const NON_IDENTITY_HOSTS = new Set([
   'google.com','www.google.com','bing.com','duckduckgo.com',
   'wikipedia.org','en.wikipedia.org','amazon.com','www.amazon.com',
   'usatoday.com','www.usatoday.com','nytimes.com','www.nytimes.com',
+  'yahoo.com','www.yahoo.com','apple.com','www.apple.com','microsoft.com','www.microsoft.com',
   'forbes.com','www.forbes.com','bloomberg.com','www.bloomberg.com',
 ]);
 const ASSET_RE = /\.(?:png|jpe?g|gif|webp|svg|ico|css|js|json|xml|pdf|zip|mp4|mp3)(?:[?#]|$)/i;
-const NAV_PATH_RE = /\/(?:login|signin|sign-in|signup|sign-up|register|share|intent|oauth|auth|logout|settings|privacy|terms|about\/legal)(?:[/?#]|$)/i;
+const NAV_PATH_RE = /\/(?:login|signin|sign-in|signup|sign-up|register|share|intent|oauth|auth|logout|settings|privacy|terms|about\/legal|partner|partners|cart|checkout|issues|pulls|safari|edge|store|download|downloads|products|services|features|pricing|help|support|docs)(?:[/?#]|$)/i;
 
 export function normalizeIdentityUrl(raw: string, base?: string): string | null {
   try {
@@ -252,7 +253,7 @@ const INFRA_HOSTS = new Set([
   'help.steampowered.com',
 ]);
 
-function isIdentityLinkCandidate(url: string, fromUrl: string, fromHtml = false): boolean {
+export function isIdentityLinkCandidate(url: string, fromUrl: string, fromHtml = false): boolean {
   const n = normalizeIdentityUrl(url);
   if (!n || ASSET_RE.test(n) || NAV_PATH_RE.test(n)) return false;
   try {
@@ -260,6 +261,10 @@ function isIdentityLinkCandidate(url: string, fromUrl: string, fromHtml = false)
     if (NON_IDENTITY_HOSTS.has(u.hostname)) return false;
     if (/(?:githubassets\.com|amazonaws\.com|googleapis\.com|gstatic\.com|cloudfront\.net|akamai|fastly|jsdelivr|unpkg|cdn\.)/i.test(u.hostname)) return false;
     if (u.hostname === from.hostname) return false; // same-site nav, not identity
+    // Same registrable domain (elonmusk.bandcamp.com -> bandcamp.com/partner)
+    // is platform chrome, not a second identity.
+    const reg = (h: string) => h.replace(/^www\./, '').split('.').slice(-2).join('.');
+    if (reg(u.hostname) === reg(from.hostname)) return false;
     if (INFRA_HOSTS.has(u.hostname)) return false;
     // Platform-family footer links (github.com -> docs.github.com/github.blog)
     const fromBase = from.hostname.replace(/^www\./, '').split('.')[0];

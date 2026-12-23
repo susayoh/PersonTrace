@@ -315,9 +315,20 @@ export function buildDeterministicFallbackDisambiguation(
   rawSources: DisambiguatedSource[],
   errorReason?: string
 ): DisambiguationResult {
+  const seenSourceKeys = new Set<string>();
   const cleanedSources = rawSources
     .map((s) => normalizeSource(s))
-    .filter((s): s is DisambiguatedSource => s !== null);
+    .filter((s): s is DisambiguatedSource => s !== null)
+    .filter((s) => {
+      // Duplicate records (e.g. three identical ORCID search hits) must not
+      // manufacture a candidate cluster out of one repeated source.
+      const urlKey = s.url.toLowerCase().replace(/\/$/, '');
+      const titleKey = `${s.domain}|${s.title.toLowerCase().replace(/\s+/g, ' ').trim()}`;
+      if (seenSourceKeys.has(urlKey) || seenSourceKeys.has(titleKey)) return false;
+      seenSourceKeys.add(urlKey);
+      seenSourceKeys.add(titleKey);
+      return true;
+    });
 
   if (cleanedSources.length === 0) {
     return buildFallbackDisambiguation(seed, [], errorReason);
@@ -496,7 +507,10 @@ export function buildDeterministicFallbackDisambiguation(
     // but only when the full name actually appears in >= 2 sources.
     if (matched.length < 2 && seedName) {
       const nameOnly = eligible.filter((a) => a.nameHit && !a.nameConflict);
-      if (nameOnly.length >= 2) matched = nameOnly;
+      // Same-domain repeats (e.g. three distinct ORCID iDs sharing a name)
+      // are ambiguity, not corroboration: require independent domains.
+      const distinctDomains = new Set(nameOnly.map((a) => a.src.domain));
+      if (nameOnly.length >= 2 && distinctDomains.size >= 2) matched = nameOnly;
     }
   }
 

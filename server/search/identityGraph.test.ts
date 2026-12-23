@@ -7,6 +7,7 @@ import {
   extractLinksFromHtml,
   isBlockedIp,
   isExpansionEligible,
+  isIdentityLinkCandidate,
   parseKeybaseProofs,
   safeFetchPublic,
 } from './identityGraph';
@@ -155,4 +156,13 @@ test('common crawl: queries + line parsing, no broker/private sources', () => {
   );
   assert.equal(hits.length, 1);
   assert.equal(hits[0].publishedDate, '2025-01-02T03:04:05Z');
+});
+
+test('footer/chrome links are not identity candidates', () => {
+  assert.equal(isIdentityLinkCandidate('https://bandcamp.com/partner', 'https://elonmusk.bandcamp.com'), false);
+  assert.equal(isIdentityLinkCandidate('https://bandcamp.com/cart', 'https://elonmusk.bandcamp.com'), false);
+  assert.equal(isIdentityLinkCandidate('https://github.com/issues', 'https://example.dev'), false);
+  assert.equal(isIdentityLinkCandidate('https://www.yahoo.com/', 'https://example.dev'), false);
+  assert.equal(isIdentityLinkCandidate('https://www.apple.com/safari/', 'https://example.dev'), false);
+  assert.equal(isIdentityLinkCandidate('https://github.com/janedoe', 'https://janedoe.dev'), true);
 });

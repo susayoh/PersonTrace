@@ -365,11 +365,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
                   {[
-                    { label: 'Gemini Grounding', ok: Boolean(serverStatus?.hasGeminiKey) },
-                    { label: 'SerpApi Lens', ok: Boolean(serverStatus?.hasServerSerpApiKey) },
-                    { label: 'Serper.dev', ok: Boolean(serverStatus?.hasServerSerperKey) },
+                    { label: 'Gemini Grounding', ok: Boolean(serverStatus?.hasGeminiKey), impact: 'synthesis + disambiguation + photo traits' },
+                    { label: 'SerpApi Lens', ok: Boolean(serverStatus?.hasServerSerpApiKey), impact: 'reverse-image results' },
+                    { label: 'Serper.dev', ok: Boolean(serverStatus?.hasServerSerperKey), impact: 'Google web/Lens results' },
                     {
-                      label: 'SearXNG',
+                      label: 'SearXNG', impact: 'web search queries',
                       ok: Boolean(
                         serverStatus?.searxngConfigured ||
                           serverStatus?.hasServerSearxngUrl ||
@@ -382,7 +382,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                       key={item.label}
                       className="flex items-center justify-between gap-2 px-2.5 py-2 rounded bg-[#1A1917] border border-[#312F2B]"
                     >
-                      <span className="text-[#C8C4BC] truncate">{item.label}</span>
+                      <span className="min-w-0"><span className="block text-[#C8C4BC] truncate">{item.label}</span><span className="block text-[9px] leading-snug text-[#8E8A82]">{item.ok ? 'ready' : `missing — affects ${item.impact}`}</span></span>
                       {item.ok ? (
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                       ) : (
@@ -470,7 +470,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     SearXNG Instance URL
                   </label>
                   <span className="text-[10px] font-mono text-[#8E8A82]">
-                    {searxngUrl ? 'Custom override active' : 'Auto default active'}
+                    {searxngUrl ? 'Browser override active' : activeAutoSearxngUrl ? 'Using server SEARXNG_URL' : 'Not configured'}
                   </span>
                 </div>
                 <div className="flex flex-col sm:flex-row gap-2">
@@ -479,7 +479,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     type="url"
                     value={searxngDraft}
                     onChange={(e) => setSearxngDraft(e.target.value)}
-                    placeholder={activeAutoSearxngUrl || SEARXNG_URL_PLACEHOLDER}
+                    placeholder={SEARXNG_URL_PLACEHOLDER}
                     className="flex-1 px-3 py-2 rounded bg-[#1A1917] border border-[#312F2B] text-xs font-mono text-[#ECEAE4] placeholder-[#6E6A63] focus:outline-none focus:border-[#D97757]"
                   />
                   <button
@@ -492,7 +492,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   </button>
                 </div>
                 <p className="text-[10px] font-mono text-[#8E8A82]">
-                  No instance is bundled: search queries go to the SearXNG you configure here (or SEARXNG_URL on the server). Clear and save to use the server-configured instance, if any.
+                  {activeAutoSearxngUrl ? `Server instance: ${activeAutoSearxngUrl}. Enter a URL only to override it in this browser; clear and save to return to the server instance.` : 'No instance is bundled and none is configured on the server. Enter your SearXNG URL to enable web search.'}
                 </p>
                 {searxngTestState.message && (
                   <p

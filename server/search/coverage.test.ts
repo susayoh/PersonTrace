@@ -4,6 +4,7 @@ import {
   assertFixedHost,
   clearCoverageCache,
   deriveHandlesFromName,
+  extractHtmlProfileFields,
   isCorroboratedForName,
   lookupCertificateTransparency,
   lookupNameSources,
@@ -199,4 +200,38 @@ test('pivot noise gate: news domains and one-off mentions are dropped', () => {
   assert.ok(!ids.handles.some((h) => h.handle === 'cb_doge'));
   assert.ok(ids.domains.some((d) => d.domain === 'tesla.com'));
   assert.ok(!ids.domains.some((d) => d.domain === 'usatoday.com'));
+});
+
+
+test('extractHtmlProfileFields pulls display name/bio/avatar from metadata', () => {
+  const fields = extractHtmlProfileFields('Codeberg', 'janedoe', `<html><head>
+    <meta property="og:title" content="Jane Doe (@janedoe) | Codeberg">
+    <meta property="og:description" content="Builds compilers &amp; tools">
+    <meta property="og:image" content="https://codeberg.org/avatar/jane.png">
+  </head></html>`);
+  assert.equal(fields.displayName, 'Jane Doe');
+  assert.equal(fields.bio, 'Builds compilers & tools');
+  assert.equal(fields.avatarUrl, 'https://codeberg.org/avatar/jane.png');
+  assert.equal(extractHtmlProfileFields('Codeberg','janedoe','<title>janedoe</title>').displayName, undefined);
+});
+
+test('sweep retries timed-out core sites once at low concurrency', async () => {
+  clearCoverageCache();
+  let calls = 0;
+  const fetchImpl = (async (_input: string, init?: RequestInit) => {
+    calls++;
+    if (calls === 1) {
+      await new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+      });
+    }
+    return new Response('<title>Jane Doe</title>', { status: 200 });
+  }) as typeof fetch;
+  const hits = await sweepUsernameSites('janedoe', {
+    fetchImpl, onlySites: ['Codeberg'], timeoutMs: 20, maxElapsedMs: 5000,
+    now: new Date('2026-01-15T00:00:00Z'),
+  });
+  assert.equal(calls, 2);
+  assert.equal(hits[0].status, 'found');
+  assert.equal(hits[0].displayName, 'Jane Doe');
 });

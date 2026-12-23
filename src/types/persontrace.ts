@@ -627,6 +627,34 @@ export interface WatchlistChange {
   url?: string;
 }
 
+export interface SynthesisFinding {
+  text: string;
+  citations: Array<{ title: string; url: string }>;
+  strength: 'strong' | 'moderate' | 'weak';
+}
+
+export interface CoverageHealth {
+  sitesChecked: number;
+  profilesFound: number;
+  corroboratedProfiles: number;
+  timedOut: number;
+  unknown: number;
+  completionPercent: number;
+  degraded: boolean;
+  note: string;
+}
+
+export interface SynthesisReport {
+  headline: string;
+  findings: SynthesisFinding[];
+  organizations: string[];
+  timelineHighlights: string[];
+  contradictions: string[];
+  unknowns: string[];
+  coverage: CoverageHealth;
+  generatedBy: 'deterministic' | 'gemini+deterministic';
+}
+
 export interface PersonTraceResultBundle {
   id: string;
   createdAt: string;
@@ -634,6 +662,7 @@ export interface PersonTraceResultBundle {
   seed: PersonSeedInput;
   queriesExecuted: string[];
   summary: string;
+  synthesisReport?: SynthesisReport;
   likelyIdentity: string;
   subjectDescription?: string;
   avatarUrl?: string;

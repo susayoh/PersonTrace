@@ -17,8 +17,8 @@ import { USERNAME_SITES, type UsernameSite } from './usernameSites';
 export const COVERAGE_USER_AGENT =
   'PersonTrace-OSINT-Research/1.0 (+https://github.com/susayoh/PersonTrace)';
 
-const DEFAULT_TIMEOUT_MS = 2500;
-const DEFAULT_CONCURRENCY = 16;
+const DEFAULT_TIMEOUT_MS = 3500;
+const DEFAULT_CONCURRENCY = 10;
 const MAX_BODY_BYTES = 64 * 1024;
 const CACHE_TTL_FOUND_MS = 6 * 60 * 60 * 1000;
 const CACHE_TTL_UNKNOWN_MS = 10 * 60 * 1000;
@@ -170,7 +170,7 @@ async function checkOneSite(
   const fetchImpl = opts.fetchImpl || globalThis.fetch;
   const controller = new AbortController();
   const siteTimeoutMs =
-    site.tier === 'extended' ? Math.min(opts.timeoutMs, 3000) : opts.timeoutMs;
+    site.tier === 'extended' ? Math.min(opts.timeoutMs, 3500) : opts.timeoutMs;
   const timer = setTimeout(() => controller.abort(), siteTimeoutMs);
   timer.unref?.();
   let hit: UsernamePivotHit;
@@ -180,18 +180,21 @@ async function checkOneSite(
       signal: controller.signal,
       redirect: 'follow',
     });
-    const needsBody =
-      site.detection !== 'status' || Boolean(site.foundWhen || site.notFoundWhen);
-    const body = needsBody
-      ? await readCapped(
-          resp,
-          [site.foundWhen, site.notFoundWhen].filter((m): m is string => Boolean(m))
-        )
-      : '';
-    // Drain/cancel status-only bodies so sockets are released promptly.
-    if (!needsBody) await resp.body?.cancel().catch(() => undefined);
+    // Always read a capped body: status-only sites often expose the
+    // profile display name in <title>/OpenGraph tags, and that name is
+    // what lets a derived handle corroborate (or not). Without it most
+    // found profiles were unusable identity evidence.
+    const body = await readCapped(
+      resp,
+      [site.foundWhen, site.notFoundWhen].filter((m): m is string => Boolean(m))
+    );
     const status = classifySiteResponse(site, resp.status, resp.url || checkUrl, body);
-    hit = { ...base, status, ...extractRichFields(site.name, body) };
+    hit = {
+      ...base,
+      status,
+      ...(status === 'found' ? extractHtmlProfileFields(site.name, handle, body) : {}),
+      ...extractRichFields(site.name, body),
+    };
   } catch (err) {
     const name = err instanceof Error ? err.name : '';
     hit = { ...base, status: name === 'AbortError' ? 'timeout' : 'error' };
@@ -210,6 +213,63 @@ async function checkOneSite(
     });
   }
   return hit;
+}
+
+function decodeHtmlEntities(value: string): string {
+  return value
+    .replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&nbsp;/gi, ' ')
+    .replace(/&#(\d+);/g, (_m, n) => String.fromCodePoint(Number(n)))
+    .replace(/\s+/g, ' ').trim();
+}
+
+function metaContent(body: string, names: string[]): string | undefined {
+  for (const name of names) {
+    const re = new RegExp(
+      `<meta[^>]+(?:property|name)=["']${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["'][^>]+content=["']([^"']+)["']`,
+      'i'
+    );
+    const alt = new RegExp(
+      `<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`,
+      'i'
+    );
+    const m = body.match(re) || body.match(alt);
+    if (m?.[1]) return decodeHtmlEntities(m[1]).slice(0, 300);
+  }
+  return undefined;
+}
+
+/** Extract display name / bio / avatar from profile-page HTML metadata. */
+export function extractHtmlProfileFields(
+  siteName: string,
+  handle: string,
+  body: string
+): Partial<UsernamePivotHit> {
+  if (!body || body.trim().startsWith('{')) return {};
+  const title = decodeHtmlEntities(body.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1] || '');
+  let displayName: string | undefined =
+    metaContent(body, ['og:title', 'twitter:title', 'profile:username']) || title || undefined;
+  if (displayName) {
+    displayName = displayName
+      .replace(new RegExp(`\\s*[|\\-–—·:]\\s*${siteName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}.*$`, 'i'), '')
+      .replace(new RegExp(`\\(@?${handle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`, 'i'), '')
+      .replace(/^@/, '')
+      .trim()
+      .slice(0, 80);
+    // A title that is only the handle/platform adds no corroboration.
+    if (
+      !displayName ||
+      displayName.toLowerCase() === handle.toLowerCase() ||
+      displayName.toLowerCase() === siteName.toLowerCase()
+    ) displayName = undefined;
+  }
+  const bio = metaContent(body, ['og:description', 'twitter:description', 'description']);
+  const avatarUrl = metaContent(body, ['og:image', 'twitter:image']);
+  return {
+    ...(displayName ? { displayName } : {}),
+    ...(bio ? { bio: bio.slice(0, 240) } : {}),
+    ...(avatarUrl && /^https:\/\//i.test(avatarUrl) ? { avatarUrl } : {}),
+  };
 }
 
 /** Pull display name / bio / account-creation date out of API responses. */
@@ -419,51 +479,73 @@ function extractRichFields(
 }
 
 /**
- * Sweep the bundled site dataset for one handle. Parallel with a
- * concurrency cap; worst case ≈ ceil(sites/concurrency) × timeout, and in
- * practice most sites answer in well under a second.
+ * Sweep the bundled site dataset for one handle.
+ *
+ * Quality-pass orchestration: core sites run first at moderate
+ * concurrency, extended sites second at lower concurrency, then timed-out
+ * core sites get one slower retry if budget remains. The previous
+ * 24-wide all-at-once sweep saturated constrained egress and produced
+ * 85%+ timeouts, starving Wikidata/search/extended APIs in the process.
  */
 export async function sweepUsernameSites(
   handle: string,
   options: CoverageOptions = {}
 ): Promise<UsernamePivotHit[]> {
   const timeoutMs = options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
-  const concurrency = Math.max(1, Math.min(24, options.concurrency || DEFAULT_CONCURRENCY));
+  const baseConcurrency = Math.max(1, Math.min(16, options.concurrency || DEFAULT_CONCURRENCY));
   const checkedAt = (options.now || new Date()).toISOString();
-  const sites = options.onlySites
+  const selected = options.onlySites
     ? USERNAME_SITES.filter((s) => options.onlySites!.includes(s.name))
     : options.tier === 'core'
       ? USERNAME_SITES.filter((s) => s.tier !== 'extended')
       : USERNAME_SITES;
-
-  const results: UsernamePivotHit[] = new Array(sites.length);
+  // Core first regardless of dataset order.
+  const sites = [...selected].sort(
+    (a, b) => Number(a.tier === 'extended') - Number(b.tier === 'extended')
+  );
+  const results = new Map<string, UsernamePivotHit>();
   const startedAt = Date.now();
-  const budgetMs =
-    options.maxElapsedMs && options.maxElapsedMs > 0 ? options.maxElapsedMs : 14000;
-  let next = 0;
-  const workers = Array.from({ length: Math.min(concurrency, sites.length) }, async () => {
-    for (;;) {
-      const idx = next++;
-      if (idx >= sites.length) return;
-      if (Date.now() - startedAt > budgetMs) {
-        // Out of budget: report honestly as unchecked-in-time rather
-        // than guessing or stalling the trace. Core sites come first
-        // in the dataset, so the extended tail absorbs the cut.
-        results[idx] = {
-          platform: sites[idx].name,
-          handle,
-          url: fillTemplate(sites[idx].profileUrl, handle),
-          status: 'timeout',
-          category: sites[idx].category,
-          checkedAt,
-        };
-        continue;
+  const budgetMs = options.maxElapsedMs && options.maxElapsedMs > 0 ? options.maxElapsedMs : 16000;
+  const remaining = () => budgetMs - (Date.now() - startedAt);
+
+  const runPhase = async (phaseSites: UsernameSite[], concurrency: number) => {
+    let next = 0;
+    const workers = Array.from(
+      { length: Math.max(1, Math.min(concurrency, phaseSites.length || 1)) },
+      async () => {
+        for (;;) {
+          const idx = next++;
+          if (idx >= phaseSites.length) return;
+          const site = phaseSites[idx];
+          if (remaining() <= 0) {
+            results.set(site.name, {
+              platform: site.name, handle,
+              url: fillTemplate(site.profileUrl, handle),
+              status: 'timeout', category: site.category, checkedAt,
+            });
+            continue;
+          }
+          results.set(site.name, await checkOneSite(site, handle, { ...options, timeoutMs }, checkedAt));
+        }
       }
-      results[idx] = await checkOneSite(sites[idx], handle, { ...options, timeoutMs }, checkedAt);
-    }
-  });
-  await Promise.all(workers);
-  return results;
+    );
+    await Promise.all(workers);
+  };
+
+  const core = sites.filter((s) => s.tier !== 'extended');
+  const extended = sites.filter((s) => s.tier === 'extended');
+  await runPhase(core, baseConcurrency);
+  // One retry for core timeouts at low concurrency: these are the
+  // high-value identity sites, and transient egress saturation is the
+  // usual cause. Only if meaningful budget remains.
+  const coreTimeouts = core.filter((s) => results.get(s.name)?.status === 'timeout');
+  if (coreTimeouts.length > 0 && remaining() > 2500) {
+    await runPhase(coreTimeouts.slice(0, 40), 4);
+  }
+  if (extended.length > 0) {
+    await runPhase(extended, Math.max(4, Math.floor(baseConcurrency * 0.7)));
+  }
+  return sites.map((s) => results.get(s.name)!).filter(Boolean);
 }
 
 /** Probable handles for a name-only seed, most-likely first. */
