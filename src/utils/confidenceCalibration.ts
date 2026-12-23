@@ -97,6 +97,9 @@ export const GEMINI_SIGNAL_CAPS: Record<string, number> = {
   domain_match: 78,
   verified_link: 88,
   identity_link: 58,
+  // Photo appearance consistency is a weak signal: hair dye, contacts, and
+  // old photos make it corroboration at best, never identification.
+  appearance_match: 58,
   employer: 58,
   location: 52,
   name_only: 38,

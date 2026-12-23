@@ -326,6 +326,7 @@ export type EntityMatchSignalType =
   | 'domain_match'
   | 'verified_link'
   | 'identity_link'
+  | 'appearance_match'
   | 'name_only';
 
 export interface EntityMatchSignal {
@@ -433,6 +434,8 @@ export interface DomainPivotResult {
 }
 
 export type TimelineEventCategory =
+  | 'life_event'
+  | 'career'
   | 'account_created'
   | 'domain_registered'
   | 'web_mention'
@@ -448,6 +451,106 @@ export interface TimelineEvent {
   sourceUrl: string;
   candidateId?: string;
   confidence: number;
+  /** 0-100; drives major-event labeling and cap survival. */
+  importance?: number;
+  /** Provenance label, e.g. "Wikidata", "Wayback CDX", "SearXNG". */
+  source?: string;
+  /** End of a dated range (role/employer/education), when known. */
+  endDate?: string;
+}
+
+/**
+ * An organization the subject is affiliated with (employer, founded/owned
+ * company, board/member affiliation, school). Sourced only from a
+ * corroborated candidate or a confidently matched Wikidata entity.
+ */
+export interface OrganizationEntity {
+  id: string;
+  name: string;
+  /** Relationship kind: founded | owner | employer | position | member | educated_at | affiliated */
+  relation: string;
+  /** Human edge label, e.g. "CEO of", "Founded", "Employed by". */
+  relationLabel: string;
+  startDate?: string;
+  endDate?: string;
+  sourceUrl: string;
+  source: string;
+  confidence: number;
+  wikidataId?: string;
+  aliases?: string[];
+}
+
+/**
+ * Photo appearance analysis — visible-trait descriptors estimated from the
+ * seed photo by a vision model. Every value is an estimate with a capped
+ * confidence, never a fact. Deliberately excluded: ethnicity/heritage/race
+ * inference and gender-identity claims. Height/weight are only ever broad
+ * ranges when the full body and reference objects are visible, otherwise
+ * explicitly not estimable.
+ */
+export type PhotoAppearanceTraitKey =
+  | 'eye_color'
+  | 'hair'
+  | 'facial_hair'
+  | 'glasses'
+  | 'distinguishing_features'
+  | 'age_range'
+  | 'build'
+  | 'skin_tone'
+  | 'presentation';
+
+export interface PhotoAppearanceTrait {
+  key: PhotoAppearanceTraitKey;
+  label: string;
+  value: string;
+  /** 0-100, capped per trait; an estimate, not a measurement. */
+  confidence: number;
+  visibility: 'clearly_visible' | 'partially_visible' | 'not_visible';
+}
+
+export interface PhotoSizeEstimate {
+  status: 'range' | 'not_estimable';
+  min?: number;
+  max?: number;
+  unit?: 'cm' | 'kg';
+  /** Low by construction (height ≤40, weight ≤30). */
+  confidence: number;
+  basis: string;
+}
+
+export interface AppearanceCrossCheck {
+  trait: string;
+  photoValue: string;
+  referenceValue: string;
+  source: string;
+  sourceUrl?: string;
+  verdict: 'agrees' | 'conflicts' | 'inconclusive';
+  note: string;
+  /** Weak signed signal only; appearance never decides identity alone. */
+  signalWeight: number;
+}
+
+export interface PhotoAppearanceAnalysis {
+  status: 'ok' | 'no_key' | 'no_person_visible' | 'error';
+  model?: string;
+  analyzedAt: string;
+  traits: PhotoAppearanceTrait[];
+  heightEstimate: PhotoSizeEstimate;
+  weightEstimate: PhotoSizeEstimate;
+  crossChecks: AppearanceCrossCheck[];
+  disclaimer: string;
+  error?: string;
+}
+
+/** Structured physical facts from a confidently matched Wikidata entity. */
+export interface WikidataPhysicalFacts {
+  entityId: string;
+  entityLabel: string;
+  sourceUrl: string;
+  heightCm?: number;
+  birthDate?: string;
+  eyeColor?: string;
+  hairColor?: string;
 }
 
 export interface PivotBundle {
@@ -456,6 +559,7 @@ export interface PivotBundle {
   domain?: DomainPivotResult;
   timelineEvents: TimelineEvent[];
   identityGraph?: IdentityGraph;
+  organizations?: OrganizationEntity[];
 }
 
 export type IdentityLinkKind =
@@ -540,6 +644,7 @@ export interface PersonTraceResultBundle {
   groundedLinks: GroundedSourceLink[];
   disambiguation?: DisambiguationResult;
   pivots?: PivotBundle;
+  photoAppearance?: PhotoAppearanceAnalysis;
   dHashStatus: {
     hasPhoto: boolean;
     dHashHex: string | null;
@@ -567,6 +672,7 @@ export interface PersonTraceHistoryRecord {
 export type GraphNodeType =
   | 'seed'
   | 'candidate'
+  | 'organization'
   | 'username'
   | 'email'
   | 'domain'
@@ -579,6 +685,15 @@ export interface EntityGraphNode {
   confidence?: number;
   url?: string;
   meta?: string;
+  avatarUrl?: string;
+  /** 0-100 visual importance; drives node size and label priority. */
+  importance?: number;
+  /** Identity verified by a bidirectional/proof link. */
+  verified?: boolean;
+  /** Identity-expansion depth (1 = direct, 2 = followed link). */
+  depth?: number;
+  /** Human-readable provenance, e.g. "Linked from github.com/…". */
+  provenance?: string;
 }
 
 export interface EntityGraphEdge {
@@ -586,6 +701,9 @@ export interface EntityGraphEdge {
   target: string;
   relation: string;
   weight: number;
+  /** Verified identity link (solid) vs unverified lead (dashed). */
+  verified?: boolean;
+  detail?: string;
 }
 
 export interface CaseSnapshot {
