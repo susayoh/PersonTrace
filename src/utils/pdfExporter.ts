@@ -1,10 +1,18 @@
 import { jsPDF } from 'jspdf';
 import JSZip from 'jszip';
-import type { PersonTraceResultBundle } from '../types/persontrace';
+import type {
+  CandidateProfile,
+  PersonTraceResultBundle,
+  SnapshotDiff,
+} from '../types/persontrace';
 import { buildPersonDossierMarkdown } from './searchHelpers';
 
-function buildDossierSlug(bundle: PersonTraceResultBundle): string {
+function buildDossierSlug(
+  bundle: PersonTraceResultBundle,
+  selectedCandidate?: CandidateProfile
+): string {
   const raw =
+    selectedCandidate?.label ||
     bundle.seed.fullName ||
     bundle.seed.alias ||
     bundle.seed.domain ||
@@ -20,7 +28,11 @@ function buildDossierSlug(bundle: PersonTraceResultBundle): string {
   );
 }
 
-function createPersonTracePdfDoc(bundle: PersonTraceResultBundle): jsPDF {
+function createPersonTracePdfDoc(
+  bundle: PersonTraceResultBundle,
+  selectedCandidate?: CandidateProfile,
+  snapshotDiff?: SnapshotDiff
+): jsPDF {
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'pt',
@@ -34,6 +46,7 @@ function createPersonTracePdfDoc(bundle: PersonTraceResultBundle): jsPDF {
   let cursorY = 48;
 
   const subjectLabel =
+    selectedCandidate?.label ||
     bundle.seed.fullName ||
     bundle.seed.alias ||
     bundle.seed.email ||
@@ -53,17 +66,16 @@ function createPersonTracePdfDoc(bundle: PersonTraceResultBundle): jsPDF {
 
     doc.setTextColor(236, 234, 228);
     doc.setFont('times', 'bold');
-    doc.setFontSize(18);
-    doc.text(`Subject Dossier: ${subjectLabel.slice(0, 44)}`, marginX, 46);
+    doc.setFontSize(17.5);
+    doc.text(`Subject Dossier: ${subjectLabel.slice(0, 46)}`, marginX, 46);
 
     doc.setFont('courier', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(196, 192, 183);
-    doc.text(
-      `${subtitle.toUpperCase()}  |  MODE: ${bundle.mode.toUpperCase()}  |  GENERATED: ${bundle.createdAt.slice(0, 19).replace('T', ' ')} UTC`,
-      marginX,
-      64
-    );
+    const headerMeta = selectedCandidate
+      ? `${subtitle.toUpperCase()}  |  CONFIDENCE: ${selectedCandidate.confidence}%  |  GENERATED: ${bundle.createdAt.slice(0, 19).replace('T', ' ')} UTC`
+      : `${subtitle.toUpperCase()}  |  MODE: ${bundle.mode.toUpperCase()}  |  GENERATED: ${bundle.createdAt.slice(0, 19).replace('T', ' ')} UTC`;
+    doc.text(headerMeta, marginX, 64);
     cursorY = 102;
   };
 
@@ -90,7 +102,11 @@ function createPersonTracePdfDoc(bundle: PersonTraceResultBundle): jsPDF {
     cursorY += 22;
   };
 
-  drawHeader('Section 1 · Seed Identifiers & Grounded Synthesis');
+  drawHeader(
+    selectedCandidate
+      ? 'Section 1 · Disambiguated Candidate Profile'
+      : 'Section 1 · Seed Identifiers & Grounded Synthesis'
+  );
 
   // Disclaimer banner
   doc.setFillColor(250, 243, 238);
@@ -108,10 +124,28 @@ function createPersonTracePdfDoc(bundle: PersonTraceResultBundle): jsPDF {
   );
   cursorY += 34;
 
-  // Seed card + optional profile photo
+  // Seed / Candidate Identity card + optional profile photo
   const photoData = bundle.seed.profilePhotoDataUrl;
   const hasEmbedPhoto = Boolean(photoData && photoData.startsWith('data:image/'));
-  const cardH = hasEmbedPhoto ? 104 : 84;
+  const identityLines = selectedCandidate
+    ? [
+        `Candidate: ${selectedCandidate.label}`,
+        `Confidence: ${selectedCandidate.confidence}% (${selectedCandidate.sources.length} verified sources)`,
+        `Roles: ${selectedCandidate.roles.join(', ') || '—'}`,
+        `Locations: ${selectedCandidate.locations.join(', ') || '—'}`,
+        `Usernames: ${selectedCandidate.usernames.join(', ') || '—'}`,
+      ]
+    : [
+        `Full Name: ${bundle.seed.fullName || '—'}`,
+        `Alias / Username: ${bundle.seed.alias || '—'}`,
+        `Email: ${bundle.seed.email || '—'}`,
+        `Domain: ${bundle.seed.domain || '—'}`,
+        bundle.dHashStatus.hasPhoto
+          ? `dHash (64-bit): ${bundle.dHashStatus.dHashHex || 'n/a'}  |  Local Cache: ${bundle.dHashStatus.localCacheHit ? `HIT (dist ${bundle.dHashStatus.localHammingDistance ?? 0})` : 'MISS'}  |  Server Cache: ${bundle.dHashStatus.serverCacheHit ? `HIT (dist ${bundle.dHashStatus.serverHammingDistance ?? 0})` : 'MISS'}`
+          : 'Profile Photo: None uploaded',
+      ];
+  const cardH = Math.max(hasEmbedPhoto ? 104 : 84, identityLines.length * 15 + 22);
+
   doc.setFillColor(248, 246, 241);
   doc.setDrawColor(218, 214, 206);
   doc.roundedRect(marginX, cursorY, maxWidth, cardH, 4, 4, 'FD');
@@ -131,21 +165,11 @@ function createPersonTracePdfDoc(bundle: PersonTraceResultBundle): jsPDF {
     }
   }
 
-  const seedLines = [
-    `Full Name: ${bundle.seed.fullName || '—'}`,
-    `Alias / Username: ${bundle.seed.alias || '—'}`,
-    `Email: ${bundle.seed.email || '—'}`,
-    `Domain: ${bundle.seed.domain || '—'}`,
-    bundle.dHashStatus.hasPhoto
-      ? `dHash (64-bit): ${bundle.dHashStatus.dHashHex || 'n/a'}  |  Local Cache: ${bundle.dHashStatus.localCacheHit ? `HIT (dist ${bundle.dHashStatus.localHammingDistance ?? 0})` : 'MISS'}  |  Server Cache: ${bundle.dHashStatus.serverCacheHit ? `HIT (dist ${bundle.dHashStatus.serverHammingDistance ?? 0})` : 'MISS'}`
-      : 'Profile Photo: None uploaded',
-  ];
-
   doc.setFont('courier', 'normal');
-  doc.setFontSize(8.5);
+  doc.setFontSize(8.4);
   doc.setTextColor(40, 38, 35);
   let lineY = cursorY + 20;
-  for (const s of seedLines) {
+  for (const s of identityLines) {
     const wrapped: string[] = doc.splitTextToSize(s, maxWidth - (textX - marginX) - 10);
     doc.text(wrapped[0] || s, textX, lineY);
     lineY += 15;
@@ -153,12 +177,14 @@ function createPersonTracePdfDoc(bundle: PersonTraceResultBundle): jsPDF {
   cursorY += cardH + 18;
 
   // Synthesis
-  drawSection('Executive Synthesis');
+  drawSection(selectedCandidate ? 'Candidate Summary' : 'Executive Synthesis');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(26, 25, 23);
   doc.text(
-    `${bundle.likelyIdentity}  ·  Confidence: ${bundle.confidenceLevel}`,
+    selectedCandidate
+      ? `${selectedCandidate.label}  ·  Confidence: ${selectedCandidate.confidence}%`
+      : `${bundle.likelyIdentity}  ·  Confidence: ${bundle.confidenceLevel}`,
     marginX,
     cursorY
   );
@@ -167,12 +193,162 @@ function createPersonTracePdfDoc(bundle: PersonTraceResultBundle): jsPDF {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.setTextColor(45, 42, 39);
-  const summaryLines: string[] = doc.splitTextToSize(bundle.summary || 'No summary generated.', maxWidth);
+  const summaryLines: string[] = doc.splitTextToSize(
+    selectedCandidate?.summary || bundle.summary || 'No summary generated.',
+    maxWidth
+  );
   ensureSpace(summaryLines.length * 13 + 12);
   doc.text(summaryLines, marginX, cursorY);
   cursorY += summaryLines.length * 13 + 12;
 
-  if (bundle.queriesExecuted.length > 0) {
+  // Match Signals Breakdown (when exporting a disambiguated candidate)
+  if (selectedCandidate) {
+    drawSection(`Match Signals Breakdown (${selectedCandidate.signals.length})`);
+    if (selectedCandidate.signals.length === 0) {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(9);
+      doc.setTextColor(115, 110, 102);
+      doc.text('No explicit corroborating signals recorded for this candidate.', marginX, cursorY);
+      cursorY += 16;
+    } else {
+      for (const sig of selectedCandidate.signals) {
+        const line = `[${sig.type}]  weight ${sig.weight.toFixed(2)}  —  ${sig.value}`;
+        const wrapped: string[] = doc.splitTextToSize(line, maxWidth - 16);
+        const boxH = wrapped.length * 11 + 10;
+        ensureSpace(boxH + 4);
+        doc.setFillColor(246, 243, 238);
+        doc.setDrawColor(218, 214, 206);
+        doc.setLineWidth(0.5);
+        doc.roundedRect(marginX, cursorY - 9, maxWidth, boxH, 3, 3, 'FD');
+        doc.setFont('courier', 'normal');
+        doc.setFontSize(8.2);
+        doc.setTextColor(58, 55, 50);
+        doc.text(wrapped, marginX + 8, cursorY + 2);
+        cursorY += boxH + 4;
+      }
+      cursorY += 6;
+    }
+  }
+
+  // Verified Identifier Pivots section
+  if (bundle.pivots) {
+    const foundUsers = bundle.pivots.usernames.filter((u) => u.status === 'found');
+    const hasEmailPivot = Boolean(bundle.pivots.email);
+    const hasDomainPivot = Boolean(bundle.pivots.domain);
+    if (foundUsers.length > 0 || hasEmailPivot || hasDomainPivot) {
+      drawSection('Verified Identifier Pivots');
+      const pivotLines: string[] = [];
+      for (const u of foundUsers) {
+        pivotLines.push(
+          `[${u.platform}] @${u.handle}  |  ${u.url}${u.createdAt ? `  |  Created ${u.createdAt.slice(0, 10)}` : ''}`
+        );
+      }
+      if (bundle.pivots.email) {
+        const e = bundle.pivots.email;
+        pivotLines.push(
+          `[Email] ${e.email}  |  Gravatar: ${e.gravatarFound ? 'FOUND' : 'NONE'}  |  Provider: ${e.providerHint || 'Unknown'}${e.disposableLikely ? '  |  DISPOSABLE LIKELY' : ''}`
+        );
+      }
+      if (bundle.pivots.domain) {
+        const d = bundle.pivots.domain;
+        pivotLines.push(
+          `[Domain] ${d.domain}${d.rdapCreatedAt ? `  |  Registered ${d.rdapCreatedAt.slice(0, 10)}` : ''}${d.rdapRegistrar ? `  |  Registrar: ${d.rdapRegistrar}` : ''}${d.resolvedIps.length > 0 ? `  |  IPs: ${d.resolvedIps.slice(0, 3).join(', ')}` : ''}`
+        );
+      }
+      for (const pl of pivotLines) {
+        const wrapped: string[] = doc.splitTextToSize(pl, maxWidth - 16);
+        const boxH = wrapped.length * 10.5 + 9;
+        ensureSpace(boxH + 4, 'Verified Identifier Pivots');
+        doc.setFillColor(246, 243, 238);
+        doc.setDrawColor(218, 214, 206);
+        doc.setLineWidth(0.5);
+        doc.roundedRect(marginX, cursorY - 8, maxWidth, boxH, 3, 3, 'FD');
+        doc.setFont('courier', 'normal');
+        doc.setFontSize(7.8);
+        doc.setTextColor(45, 42, 39);
+        doc.text(wrapped, marginX + 8, cursorY + 2);
+        cursorY += boxH + 4;
+      }
+      cursorY += 6;
+    }
+
+    // Chronological Timeline Table
+    if (bundle.pivots.timelineEvents.length > 0) {
+      drawSection(`Chronological Timeline (${bundle.pivots.timelineEvents.length})`);
+      ensureSpace(24, 'Chronological Timeline');
+      doc.setFillColor(238, 234, 226);
+      doc.rect(marginX, cursorY - 9, maxWidth, 17, 'F');
+      doc.setFont('courier', 'bold');
+      doc.setFontSize(7.6);
+      doc.setTextColor(58, 55, 50);
+      doc.text('DATE', marginX + 6, cursorY + 2);
+      doc.text('CATEGORY', marginX + 74, cursorY + 2);
+      doc.text('EVENT', marginX + 166, cursorY + 2);
+      doc.text('CONF', pageWidth - marginX - 30, cursorY + 2);
+      cursorY += 14;
+
+      for (const ev of bundle.pivots.timelineEvents.slice(0, 24)) {
+        const labelLines: string[] = doc.splitTextToSize(ev.label, maxWidth - 208);
+        const rowH = Math.max(15, labelLines.length * 10 + 6);
+        ensureSpace(rowH + 4, 'Chronological Timeline');
+        doc.setDrawColor(225, 221, 214);
+        doc.setLineWidth(0.4);
+        doc.line(marginX, cursorY + rowH - 5, pageWidth - marginX, cursorY + rowH - 5);
+
+        doc.setFont('courier', 'normal');
+        doc.setFontSize(7.4);
+        doc.setTextColor(45, 42, 39);
+        doc.text(ev.date, marginX + 6, cursorY + 4);
+        doc.text(ev.category.slice(0, 17), marginX + 74, cursorY + 4);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.8);
+        doc.text(labelLines, marginX + 166, cursorY + 4);
+        doc.setFont('courier', 'normal');
+        doc.setFontSize(7.4);
+        doc.text(`${ev.confidence}%`, pageWidth - marginX - 30, cursorY + 4);
+        cursorY += rowH;
+      }
+      cursorY += 8;
+    }
+  }
+
+  // Footprint Changes Since Last Snapshot (when active comparison exists)
+  if (snapshotDiff) {
+    const diffLines: string[] = [
+      ...snapshotDiff.addedUsernames.map((u) => `[ADDED] ${u}`),
+      ...snapshotDiff.removedUsernames.map((u) => `[REMOVED] ${u}`),
+      ...snapshotDiff.dnsChanges.map((d) => `[DNS/RDAP] ${d}`),
+      ...snapshotDiff.confidenceShifts.map(
+        (c) => `[CONFIDENCE] ${c.label}: ${c.before}% -> ${c.after}% (${c.delta > 0 ? `+${c.delta}` : c.delta}%)`
+      ),
+    ];
+    drawSection(`Footprint Changes Since Last Snapshot (${diffLines.length})`);
+    if (diffLines.length === 0) {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(8.8);
+      doc.setTextColor(115, 110, 102);
+      doc.text('No footprint differences detected against the selected prior snapshot.', marginX, cursorY);
+      cursorY += 16;
+    } else {
+      for (const dl of diffLines) {
+        const wrapped: string[] = doc.splitTextToSize(dl, maxWidth - 16);
+        const boxH = wrapped.length * 10.5 + 8;
+        ensureSpace(boxH + 4, 'Footprint Changes Since Last Snapshot');
+        doc.setFillColor(246, 243, 238);
+        doc.setDrawColor(218, 214, 206);
+        doc.setLineWidth(0.5);
+        doc.roundedRect(marginX, cursorY - 8, maxWidth, boxH, 3, 3, 'FD');
+        doc.setFont('courier', 'normal');
+        doc.setFontSize(7.8);
+        doc.setTextColor(45, 42, 39);
+        doc.text(wrapped, marginX + 8, cursorY + 2);
+        cursorY += boxH + 4;
+      }
+      cursorY += 6;
+    }
+  }
+
+  if (!selectedCandidate && bundle.queriesExecuted.length > 0) {
     drawSection(`Queries Executed (${bundle.queriesExecuted.length})`);
     doc.setFont('courier', 'normal');
     doc.setFontSize(8.2);
@@ -186,60 +362,117 @@ function createPersonTracePdfDoc(bundle: PersonTraceResultBundle): jsPDF {
     cursorY += 8;
   }
 
-  // Hits & URLs
-  drawSection(`Matched URLs & Search Hits (${bundle.hits.length})`);
-  if (bundle.hits.length === 0) {
-    doc.setFont('helvetica', 'italic');
-    doc.setFontSize(9);
-    doc.setTextColor(115, 110, 102);
-    doc.text('No search or grounding hits were recorded in this run.', marginX, cursorY);
-    cursorY += 18;
+  // Sources / Hits list
+  if (selectedCandidate) {
+    drawSection(`Verified Candidate Sources (${selectedCandidate.sources.length})`);
+    if (selectedCandidate.sources.length === 0) {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(9);
+      doc.setTextColor(115, 110, 102);
+      doc.text('No verified sources linked to this candidate.', marginX, cursorY);
+      cursorY += 18;
+    } else {
+      selectedCandidate.sources.forEach((src, idx) => {
+        const titleLines: string[] = doc.splitTextToSize(`${idx + 1}. ${src.title}`, maxWidth - 20);
+        const urlLines: string[] = doc.splitTextToSize(src.url, maxWidth - 20);
+        const snippetLines: string[] = src.snippet
+          ? doc.splitTextToSize(src.snippet.slice(0, 280), maxWidth - 20)
+          : [];
+        const boxH =
+          22 + titleLines.length * 11.5 + urlLines.length * 10 + snippetLines.length * 10.5 + 8;
+        ensureSpace(boxH + 8, 'Section 2 · Verified Candidate Sources');
+
+        doc.setFillColor(249, 248, 245);
+        doc.setDrawColor(220, 215, 206);
+        doc.setLineWidth(0.6);
+        doc.roundedRect(marginX, cursorY, maxWidth, boxH, 3, 3, 'FD');
+
+        doc.setFont('courier', 'bold');
+        doc.setFontSize(7.8);
+        doc.setTextColor(180, 88, 58);
+        doc.text(
+          `${src.domain.toUpperCase()}  ·  VERIFIED FOR CANDIDATE`,
+          marginX + 10,
+          cursorY + 13
+        );
+
+        let y = cursorY + 26;
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.5);
+        doc.setTextColor(26, 25, 23);
+        doc.text(titleLines, marginX + 10, y);
+        y += titleLines.length * 11.5;
+
+        doc.setFont('courier', 'normal');
+        doc.setFontSize(7.8);
+        doc.setTextColor(92, 87, 80);
+        doc.text(urlLines, marginX + 10, y);
+        y += urlLines.length * 10 + 2;
+
+        if (snippetLines.length > 0) {
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(8.4);
+          doc.setTextColor(58, 55, 50);
+          doc.text(snippetLines, marginX + 10, y);
+        }
+        cursorY += boxH + 7;
+      });
+    }
   } else {
-    bundle.hits.forEach((hit, idx) => {
-      const titleLines: string[] = doc.splitTextToSize(`${idx + 1}. ${hit.title}`, maxWidth - 20);
-      const urlLines: string[] = doc.splitTextToSize(hit.url, maxWidth - 20);
-      const snippetLines: string[] = hit.snippet
-        ? doc.splitTextToSize(hit.snippet.slice(0, 280), maxWidth - 20)
-        : [];
-      const boxH =
-        22 + titleLines.length * 11.5 + urlLines.length * 10 + snippetLines.length * 10.5 + 8;
-      ensureSpace(boxH + 8, 'Section 2 · Matched URLs & Raw Hits');
+    drawSection(`Matched URLs & Search Hits (${bundle.hits.length})`);
+    if (bundle.hits.length === 0) {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(9);
+      doc.setTextColor(115, 110, 102);
+      doc.text('No search or grounding hits were recorded in this run.', marginX, cursorY);
+      cursorY += 18;
+    } else {
+      bundle.hits.forEach((hit, idx) => {
+        const titleLines: string[] = doc.splitTextToSize(`${idx + 1}. ${hit.title}`, maxWidth - 20);
+        const urlLines: string[] = doc.splitTextToSize(hit.url, maxWidth - 20);
+        const snippetLines: string[] = hit.snippet
+          ? doc.splitTextToSize(hit.snippet.slice(0, 280), maxWidth - 20)
+          : [];
+        const boxH =
+          22 + titleLines.length * 11.5 + urlLines.length * 10 + snippetLines.length * 10.5 + 8;
+        ensureSpace(boxH + 8, 'Section 2 · Matched URLs & Raw Hits');
 
-      doc.setFillColor(249, 248, 245);
-      doc.setDrawColor(220, 215, 206);
-      doc.setLineWidth(0.6);
-      doc.roundedRect(marginX, cursorY, maxWidth, boxH, 3, 3, 'FD');
+        doc.setFillColor(249, 248, 245);
+        doc.setDrawColor(220, 215, 206);
+        doc.setLineWidth(0.6);
+        doc.roundedRect(marginX, cursorY, maxWidth, boxH, 3, 3, 'FD');
 
-      doc.setFont('courier', 'bold');
-      doc.setFontSize(7.8);
-      doc.setTextColor(180, 88, 58);
-      doc.text(
-        `${hit.platform.toUpperCase()}  ·  ${hit.domain}  ·  ${hit.engine}${hit.isGrounded ? '  ·  GROUNDED' : ''}`,
-        marginX + 10,
-        cursorY + 13
-      );
+        doc.setFont('courier', 'bold');
+        doc.setFontSize(7.8);
+        doc.setTextColor(180, 88, 58);
+        doc.text(
+          `${hit.platform.toUpperCase()}  ·  ${hit.domain}  ·  ${hit.engine}${hit.isGrounded ? '  ·  GROUNDED' : ''}`,
+          marginX + 10,
+          cursorY + 13
+        );
 
-      let y = cursorY + 26;
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(9.5);
-      doc.setTextColor(26, 25, 23);
-      doc.text(titleLines, marginX + 10, y);
-      y += titleLines.length * 11.5;
+        let y = cursorY + 26;
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.5);
+        doc.setTextColor(26, 25, 23);
+        doc.text(titleLines, marginX + 10, y);
+        y += titleLines.length * 11.5;
 
-      doc.setFont('courier', 'normal');
-      doc.setFontSize(7.8);
-      doc.setTextColor(92, 87, 80);
-      doc.text(urlLines, marginX + 10, y);
-      y += urlLines.length * 10 + 2;
+        doc.setFont('courier', 'normal');
+        doc.setFontSize(7.8);
+        doc.setTextColor(92, 87, 80);
+        doc.text(urlLines, marginX + 10, y);
+        y += urlLines.length * 10 + 2;
 
-      if (snippetLines.length > 0) {
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8.4);
-        doc.setTextColor(58, 55, 50);
-        doc.text(snippetLines, marginX + 10, y);
-      }
-      cursorY += boxH + 7;
-    });
+        if (snippetLines.length > 0) {
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(8.4);
+          doc.setTextColor(58, 55, 50);
+          doc.text(snippetLines, marginX + 10, y);
+        }
+        cursorY += boxH + 7;
+      });
+    }
   }
 
   // Page footers
@@ -265,10 +498,15 @@ function createPersonTracePdfDoc(bundle: PersonTraceResultBundle): jsPDF {
 
 /**
  * Generates and downloads a Person Trace Subject Dossier PDF via jsPDF.
+ * When selectedCandidate is provided, focuses the dossier on that candidate.
  */
-export function exportPersonTracePdf(bundle: PersonTraceResultBundle): string {
-  const doc = createPersonTracePdfDoc(bundle);
-  const filename = `person_trace_${buildDossierSlug(bundle)}_dossier.pdf`;
+export function exportPersonTracePdf(
+  bundle: PersonTraceResultBundle,
+  selectedCandidate?: CandidateProfile,
+  snapshotDiff?: SnapshotDiff
+): string {
+  const doc = createPersonTracePdfDoc(bundle, selectedCandidate, snapshotDiff);
+  const filename = `person_trace_${buildDossierSlug(bundle, selectedCandidate)}_dossier.pdf`;
   doc.save(filename);
   return filename;
 }
@@ -277,19 +515,25 @@ export function exportPersonTracePdf(bundle: PersonTraceResultBundle): string {
  * Generates and downloads a Person Trace Subject Dossier ZIP archive via JSZip
  * containing dossier.pdf, dossier.md, dossier.json, and optional profile photo.
  */
-export async function exportPersonTraceZip(bundle: PersonTraceResultBundle): Promise<string> {
+export async function exportPersonTraceZip(
+  bundle: PersonTraceResultBundle,
+  selectedCandidate?: CandidateProfile,
+  snapshotDiff?: SnapshotDiff
+): Promise<string> {
   const zip = new JSZip();
-  const slug = buildDossierSlug(bundle);
-  const doc = createPersonTracePdfDoc(bundle);
+  const slug = buildDossierSlug(bundle, selectedCandidate);
+  const doc = createPersonTracePdfDoc(bundle, selectedCandidate, snapshotDiff);
   const pdfBuffer = doc.output('arraybuffer');
 
   zip.file('dossier.pdf', pdfBuffer);
-  zip.file('dossier.md', buildPersonDossierMarkdown(bundle));
+  zip.file('dossier.md', buildPersonDossierMarkdown(bundle, selectedCandidate, snapshotDiff));
   zip.file(
     'dossier.json',
     JSON.stringify(
       {
         ...bundle,
+        selectedCandidate: selectedCandidate || null,
+        snapshotDiff: snapshotDiff || null,
         seed: {
           ...bundle.seed,
           profilePhotoDataUrl: bundle.seed.profilePhotoDataUrl ? '[included separately]' : null,

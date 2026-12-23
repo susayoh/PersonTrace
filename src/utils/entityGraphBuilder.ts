@@ -1,0 +1,321 @@
+import type {
+  CandidateProfile,
+  EntityGraphEdge,
+  EntityGraphNode,
+  PivotBundle,
+} from '../types/persontrace';
+
+function sanitizeExternalUrl(urlStr?: string | null): string | undefined {
+  if (!urlStr || typeof urlStr !== 'string') return undefined;
+  const trimmed = urlStr.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeHandle(raw: string): string {
+  return raw.trim().replace(/^@+/, '').toLowerCase();
+}
+
+function normalizeDomainValue(raw: string): string {
+  let clean = raw.trim().toLowerCase();
+  clean = clean.replace(/^https?:\/\//i, '');
+  clean = clean.split(/[/?#]/)[0] || '';
+  clean = clean.replace(/^www\./, '');
+  clean = clean.replace(/\.+$/, '');
+  return clean;
+}
+
+function clampWeight(raw: number | undefined, fallback = 0.5): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
+  return Number(Math.max(0.1, Math.min(1, raw)).toFixed(2));
+}
+
+function inferSourceDomain(urlStr: string, fallbackDomain?: string): string {
+  if (fallbackDomain && fallbackDomain.trim()) {
+    return normalizeDomainValue(fallbackDomain);
+  }
+  try {
+    return new URL(urlStr).hostname.replace(/^www\./i, '').toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+export interface EntityGraphData {
+  nodes: EntityGraphNode[];
+  edges: EntityGraphEdge[];
+}
+
+/**
+ * Builds a deterministic, deduplicated entity relationship graph connecting the central
+ * seed node, disambiguated candidate profiles, confirmed pivot handles/emails/domains,
+ * and top source domains using signal weights.
+ */
+export function buildEntityGraph(
+  seedLabel: string,
+  candidates: CandidateProfile[] = [],
+  pivots?: PivotBundle | null
+): EntityGraphData {
+  const cleanSeed = (seedLabel || '').trim();
+  const hasCandidates = Array.isArray(candidates) && candidates.length > 0;
+  const foundUsers = (pivots?.usernames || []).filter((u) => u.status === 'found');
+  const hasEmailPivot = Boolean(pivots?.email);
+  const hasDomainPivot = Boolean(pivots?.domain);
+
+  if (!cleanSeed && !hasCandidates && foundUsers.length === 0 && !hasEmailPivot && !hasDomainPivot) {
+    return { nodes: [], edges: [] };
+  }
+
+  const nodeMap = new Map<string, EntityGraphNode>();
+  const edgeMap = new Map<string, EntityGraphEdge>();
+
+  const upsertNode = (node: EntityGraphNode): string => {
+    const safeUrl = sanitizeExternalUrl(node.url);
+    const existing = nodeMap.get(node.id);
+    if (existing) {
+      nodeMap.set(node.id, {
+        ...existing,
+        confidence:
+          existing.confidence === undefined
+            ? node.confidence
+            : node.confidence === undefined
+              ? existing.confidence
+              : Math.max(existing.confidence, node.confidence),
+        url: existing.url || safeUrl,
+        meta: existing.meta || node.meta,
+      });
+      return node.id;
+    }
+    nodeMap.set(node.id, {
+      ...node,
+      url: safeUrl,
+    });
+    return node.id;
+  };
+
+  const upsertEdge = (source: string, target: string, relation: string, weight: number) => {
+    if (!source || !target || source === target) return;
+    if (!nodeMap.has(source) || !nodeMap.has(target)) return;
+    const key = `${source}|${target}|${relation}`;
+    const normWeight = clampWeight(weight);
+    const existing = edgeMap.get(key);
+    if (existing) {
+      existing.weight = Math.max(existing.weight, normWeight);
+      return;
+    }
+    edgeMap.set(key, {
+      source,
+      target,
+      relation,
+      weight: normWeight,
+    });
+  };
+
+  const seedId = `seed:${(cleanSeed || 'subject').toLowerCase().replace(/\s+/g, '_')}`;
+  upsertNode({
+    id: seedId,
+    label: cleanSeed || 'Seed Subject',
+    type: 'seed',
+    confidence: 100,
+    meta: 'Query seed',
+  });
+
+  // Track confirmed pivot username IDs so candidates can link directly to them
+  const pivotHandleNodes = new Map<string, string[]>();
+  for (const hit of foundUsers) {
+    const normHandle = normalizeHandle(hit.handle);
+    if (!normHandle) continue;
+    const platformKey = hit.platform.trim().toLowerCase();
+    const id = `user:${platformKey}:${normHandle}`;
+    upsertNode({
+      id,
+      label: `@${normHandle}`,
+      type: 'username',
+      confidence: 92,
+      url: hit.url,
+      meta: hit.platform,
+    });
+    upsertEdge(seedId, id, 'username_match', 0.88);
+    const list = pivotHandleNodes.get(normHandle) || [];
+    list.push(id);
+    pivotHandleNodes.set(normHandle, list);
+  }
+
+  let emailPivotId: string | null = null;
+  if (pivots?.email?.email) {
+    const normEmail = pivots.email.email.trim().toLowerCase();
+    emailPivotId = `email:${normEmail}`;
+    upsertNode({
+      id: emailPivotId,
+      label: normEmail,
+      type: 'email',
+      confidence: pivots.email.gravatarFound ? 98 : 80,
+      url: pivots.email.gravatarFound ? pivots.email.gravatarUrl : undefined,
+      meta: pivots.email.providerHint || (pivots.email.disposableLikely ? 'Disposable likely' : 'Email'),
+    });
+    upsertEdge(
+      seedId,
+      emailPivotId,
+      'exact_email',
+      pivots.email.gravatarFound ? 0.98 : 0.78
+    );
+  }
+
+  let domainPivotId: string | null = null;
+  if (pivots?.domain?.domain) {
+    const normDomain = normalizeDomainValue(pivots.domain.domain);
+    if (normDomain) {
+      domainPivotId = `domain:${normDomain}`;
+      upsertNode({
+        id: domainPivotId,
+        label: normDomain,
+        type: 'domain',
+        confidence: pivots.domain.rdapCreatedAt ? 92 : 76,
+        url: `https://${normDomain}`,
+        meta:
+          pivots.domain.rdapRegistrar ||
+          (pivots.domain.rdapCreatedAt
+            ? `Reg ${pivots.domain.rdapCreatedAt.slice(0, 10)}`
+            : 'Domain'),
+      });
+      upsertEdge(seedId, domainPivotId, 'domain_match', 0.88);
+      if (emailPivotId && pivots.email?.domain && normalizeDomainValue(pivots.email.domain) === normDomain) {
+        upsertEdge(emailPivotId, domainPivotId, 'domain_match', 0.85);
+      }
+    }
+  }
+
+  // Add disambiguated candidates and link signals, handles, emails, domains, and top source domains
+  for (const cand of candidates) {
+    const candId = `candidate:${cand.id.trim() || cand.label.toLowerCase().replace(/\s+/g, '_')}`;
+    const conf = Math.max(0, Math.min(100, Math.round(cand.confidence)));
+    upsertNode({
+      id: candId,
+      label: cand.label,
+      type: 'candidate',
+      confidence: conf,
+      meta: cand.roles[0] || cand.locations[0] || `${conf}% confidence`,
+    });
+    upsertEdge(seedId, candId, 'candidate_match', Math.max(0.2, conf / 100));
+
+    // Link explicit candidate usernames
+    for (const rawHandle of cand.usernames || []) {
+      const normHandle = normalizeHandle(rawHandle);
+      if (!normHandle) continue;
+      const linkedPivotIds = pivotHandleNodes.get(normHandle);
+      if (linkedPivotIds && linkedPivotIds.length > 0) {
+        for (const pid of linkedPivotIds) {
+          upsertEdge(candId, pid, 'username_match', 0.88);
+        }
+      } else {
+        const uid = `user:handle:${normHandle}`;
+        upsertNode({
+          id: uid,
+          label: `@${normHandle}`,
+          type: 'username',
+          confidence: Math.min(90, conf),
+          meta: 'Handle',
+        });
+        upsertEdge(candId, uid, 'username_match', 0.72);
+      }
+    }
+
+    // Link signals (exact_email, username_match, domain_match, dhash_avatar)
+    for (const sig of cand.signals || []) {
+      const weight = clampWeight(sig.weight, 0.5);
+      const val = (sig.value || '').trim();
+      if (!val) continue;
+
+      if (sig.type === 'exact_email') {
+        const eid = `email:${val.toLowerCase()}`;
+        upsertNode({
+          id: eid,
+          label: val.toLowerCase(),
+          type: 'email',
+          confidence: Math.round(weight * 100),
+          meta: 'Exact email',
+        });
+        upsertEdge(candId, eid, 'exact_email', weight);
+      } else if (sig.type === 'domain_match') {
+        const nd = normalizeDomainValue(val);
+        if (!nd) continue;
+        const did = `domain:${nd}`;
+        upsertNode({
+          id: did,
+          label: nd,
+          type: 'domain',
+          confidence: Math.round(weight * 100),
+          url: `https://${nd}`,
+          meta: 'Matched domain',
+        });
+        upsertEdge(candId, did, 'domain_match', weight);
+      } else if (sig.type === 'username_match') {
+        const nh = normalizeHandle(val);
+        if (!nh) continue;
+        const linkedPivotIds = pivotHandleNodes.get(nh);
+        if (linkedPivotIds && linkedPivotIds.length > 0) {
+          for (const pid of linkedPivotIds) {
+            upsertEdge(candId, pid, 'username_match', weight);
+          }
+        } else {
+          const uid = `user:handle:${nh}`;
+          upsertNode({
+            id: uid,
+            label: `@${nh}`,
+            type: 'username',
+            confidence: Math.round(weight * 100),
+            meta: 'Matched handle',
+          });
+          upsertEdge(candId, uid, 'username_match', weight);
+        }
+      } else if (sig.type === 'dhash_avatar') {
+        upsertEdge(seedId, candId, 'dhash_avatar', weight);
+      }
+    }
+
+    // Link top 4 unique source domains per candidate
+    const domainCounts = new Map<string, { count: number; sampleUrl?: string }>();
+    for (const src of cand.sources || []) {
+      const d = inferSourceDomain(src.url, src.domain);
+      if (!d) continue;
+      const cur = domainCounts.get(d) || { count: 0, sampleUrl: sanitizeExternalUrl(src.url) };
+      cur.count += 1;
+      if (!cur.sampleUrl) cur.sampleUrl = sanitizeExternalUrl(src.url);
+      domainCounts.set(d, cur);
+    }
+
+    const topDomains = Array.from(domainCounts.entries())
+      .sort((a, b) => b[1].count - a[1].count)
+      .slice(0, 4);
+
+    for (const [dom, info] of topDomains) {
+      const alreadyDomainId = `domain:${dom}`;
+      if (nodeMap.has(alreadyDomainId)) {
+        upsertEdge(candId, alreadyDomainId, 'mentioned_on', Math.min(0.8, 0.35 + info.count * 0.1));
+      } else {
+        const sdomId = `source_domain:${dom}`;
+        upsertNode({
+          id: sdomId,
+          label: dom,
+          type: 'source_domain',
+          url: info.sampleUrl,
+          meta: `${info.count} ${info.count === 1 ? 'source' : 'sources'}`,
+        });
+        upsertEdge(candId, sdomId, 'mentioned_on', Math.min(0.75, 0.3 + info.count * 0.1));
+      }
+    }
+  }
+
+  return {
+    nodes: Array.from(nodeMap.values()),
+    edges: Array.from(edgeMap.values()),
+  };
+}

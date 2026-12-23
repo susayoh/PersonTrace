@@ -13,12 +13,28 @@ import {
 import { computeDeterministicDHash64 } from './src/utils/searchPrep';
 import type {
   AggregatedLensMatch,
+  DisambiguatedSource,
   GroundedSourceLink,
   HybridSearchMode,
   PersonSeedInput,
   PersonTraceResultBundle,
   PersonTraceSearchHit,
 } from './src/types/persontrace';
+import {
+  disambiguateResults,
+  type AvatarClusterInput,
+} from './server/search/disambiguate';
+import {
+  extractTimelineEvents,
+  isValidEmailAddress,
+  normalizeDomain,
+  pivotBundleToDisambiguationSources,
+  pivotDomain,
+  pivotEmail,
+  pivotUsername,
+  sanitizeHandle,
+} from './server/search/pivoters';
+import type { PivotBundle } from './src/types/persontrace';
 import { registerCodebaseRoutes } from './server/routes/codebaseRoutes';
 import { registerAdminAuthRoutes } from './server/routes/adminAuthRoutes';
 import { createAdminPasscodeService } from './server/services/adminPasscode';
@@ -696,10 +712,33 @@ app.post('/api/search/person-trace', async (req: Request, res: Response) => {
           }).catch(() => null)
         : Promise.resolve(null);
 
-    const [textOutcome, quickOutcome, imageOutcome] = await Promise.all([
+    const usernamePivotTask = seed.alias
+      ? pivotUsername(seed.alias).catch(() => [])
+      : Promise.resolve([]);
+    const emailPivotTask = seed.email
+      ? pivotEmail(seed.email).catch(() => undefined)
+      : Promise.resolve(undefined);
+    const domainPivotTarget =
+      seed.domain || (seed.email ? isValidEmailAddress(seed.email)?.domain : undefined);
+    const domainPivotTask =
+      domainPivotTarget && normalizeDomain(domainPivotTarget)
+        ? pivotDomain(domainPivotTarget).catch(() => undefined)
+        : Promise.resolve(undefined);
+
+    const [
+      textOutcome,
+      quickOutcome,
+      imageOutcome,
+      usernamePivotHits,
+      emailPivotResult,
+      domainPivotResult,
+    ] = await Promise.all([
       textSearchTask,
       quickSearchTask,
       imageTask,
+      usernamePivotTask,
+      emailPivotTask,
+      domainPivotTask,
     ]);
 
     if (quickOutcome && Array.isArray(quickOutcome.results)) {
@@ -843,7 +882,91 @@ app.post('/api/search/person-trace', async (req: Request, res: Response) => {
     if (seed.domain) suggestedQueries.add(`site:${seed.domain.replace(/^https?:\/\//i, '')}`);
     if (seed.fullName && !seed.domain) suggestedQueries.add(`"${seed.fullName}" interview OR profile`);
 
-    // 4. Persist lightweight text query summary in two-tier server cache
+    // 4. Merge confirmed identifier pivots into corroborating raw sources before disambiguation
+    const pivotSources = pivotBundleToDisambiguationSources({
+      usernames: usernamePivotHits,
+      email: emailPivotResult,
+      domain: domainPivotResult,
+    });
+    if (usernamePivotHits.length > 0 || emailPivotResult || domainPivotResult) {
+      enginesUsed.add('Identifier Pivoters (OSINT)');
+    }
+    const existingRawUrls = new Set(
+      hits.map((h) => normalizeMatchUrl(h.url))
+    );
+    const rawSourcesForDisambiguation: DisambiguatedSource[] = [
+      ...pivotSources,
+      ...hits
+        .filter((h) => !pivotSources.some((ps) => normalizeMatchUrl(ps.url) === normalizeMatchUrl(h.url)))
+        .map((h) => ({
+          title: h.title,
+          url: h.url,
+          snippet: h.snippet || '',
+          domain: h.domain,
+        })),
+    ];
+    for (const ps of pivotSources) {
+      if (!existingRawUrls.has(normalizeMatchUrl(ps.url))) {
+        pushHit({
+          title: ps.title,
+          url: ps.url,
+          domain: ps.domain,
+          engine: 'Identifier Pivoter',
+          snippet: ps.snippet,
+        });
+      }
+    }
+
+    const pivotAvatarUrls = usernamePivotHits
+      .filter((u) => u.status === 'found' && u.avatarUrl && /^https?:\/\//i.test(u.avatarUrl))
+      .map((u) => u.avatarUrl!);
+    const avatarClusters: AvatarClusterInput[] =
+      hasPhoto || visualMatches.length > 0 || pivotAvatarUrls.length > 0
+        ? [
+            {
+              dHashHex,
+              matchedUrls: visualMatches.map((m) => m.url).filter(Boolean),
+              avatarUrls: Array.from(
+                new Set([
+                  ...visualMatches
+                    .map((m) => m.thumbnail)
+                    .filter((u): u is string => Boolean(u && /^https?:\/\//i.test(u))),
+                  ...pivotAvatarUrls,
+                ])
+              ),
+              similarityScore:
+                visualMatches.length > 0
+                  ? Math.max(...visualMatches.map((m) => m.similarityScore ?? 0))
+                  : undefined,
+            },
+          ]
+        : [];
+    const disambiguation = await disambiguateResults(
+      seed,
+      rawSourcesForDisambiguation,
+      avatarClusters,
+      { aiClient }
+    );
+    if (aiClient && disambiguation.candidates.length > 0) {
+      enginesUsed.add('Entity Disambiguation (gemini-2.5-flash)');
+    }
+
+    const timelineEvents = extractTimelineEvents(
+      {
+        usernames: usernamePivotHits,
+        email: emailPivotResult,
+        domain: domainPivotResult,
+      },
+      disambiguation
+    );
+    const pivots: PivotBundle = {
+      usernames: usernamePivotHits,
+      email: emailPivotResult,
+      domain: domainPivotResult,
+      timelineEvents,
+    };
+
+    // 5. Persist lightweight text query summary in two-tier server cache
     if (primaryQuery) {
       globalCacheManager.set({
         engine: 'gemini_grounding',
@@ -852,6 +975,8 @@ app.post('/api/search/person-trace', async (req: Request, res: Response) => {
           likelyIdentity,
           summary,
           hitCount: hits.length,
+          candidateCount: disambiguation.candidates.length,
+          pivotFoundCount: usernamePivotHits.filter((u) => u.status === 'found').length,
         },
         label: likelyIdentity.slice(0, 64),
       });
@@ -873,6 +998,8 @@ app.post('/api/search/person-trace', async (req: Request, res: Response) => {
       hits,
       visualMatches,
       groundedLinks: groundedLinks.slice(0, 20),
+      disambiguation,
+      pivots,
       dHashStatus: {
         hasPhoto,
         dHashHex,
@@ -888,6 +1015,59 @@ app.post('/api/search/person-trace', async (req: Request, res: Response) => {
     };
 
     res.json(bundle);
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: sanitizeServerErrorMessage(err instanceof Error ? err.message : ''),
+    });
+  }
+});
+
+// Standalone Identifier Pivot endpoints for targeted follow-up investigations
+app.post('/api/pivot/username', async (req: Request, res: Response) => {
+  try {
+    const rawHandle = typeof req.body?.handle === 'string' ? req.body.handle : '';
+    const sanitized = sanitizeHandle(rawHandle);
+    if (!sanitized) {
+      res.status(400).json({
+        error: 'Provide a valid username handle (1-39 letters, numbers, dots, underscores, or hyphens).',
+      });
+      return;
+    }
+    const hits = await pivotUsername(sanitized);
+    res.json({ handle: sanitized, hits });
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: sanitizeServerErrorMessage(err instanceof Error ? err.message : ''),
+    });
+  }
+});
+
+app.post('/api/pivot/email', async (req: Request, res: Response) => {
+  try {
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email : '';
+    if (!isValidEmailAddress(rawEmail)) {
+      res.status(400).json({ error: 'Provide a valid email address.' });
+      return;
+    }
+    const result = await pivotEmail(rawEmail);
+    res.json(result);
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: sanitizeServerErrorMessage(err instanceof Error ? err.message : ''),
+    });
+  }
+});
+
+app.post('/api/pivot/domain', async (req: Request, res: Response) => {
+  try {
+    const rawDomain = typeof req.body?.domain === 'string' ? req.body.domain : '';
+    const normalized = normalizeDomain(rawDomain);
+    if (!normalized) {
+      res.status(400).json({ error: 'Provide a valid public domain name.' });
+      return;
+    }
+    const result = await pivotDomain(normalized);
+    res.json(result);
   } catch (err: unknown) {
     res.status(500).json({
       error: sanitizeServerErrorMessage(err instanceof Error ? err.message : ''),

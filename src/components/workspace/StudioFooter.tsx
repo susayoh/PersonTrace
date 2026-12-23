@@ -1,6 +1,5 @@
 import React from 'react';
 import { HelpCircle, ShieldAlert } from 'lucide-react';
-import { BrandLogoMark } from '../StartupSplashScreen';
 
 interface StudioFooterProps {
   onOpenShortcuts: () => void;
@@ -21,8 +20,7 @@ export const StudioFooter: React.FC<StudioFooterProps> = ({
       className="safe-area-px safe-area-pb sm:px-6 py-2.5 bg-[#141311] border-t border-[#2A2824] flex flex-wrap items-center justify-between gap-2.5 text-xs text-[#A6A29A] shrink-0"
     >
       <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-        <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#ECEAE4] shrink-0">
-          <BrandLogoMark size={13} />
+        <span className="inline-flex items-center font-mono text-[11px] text-[#ECEAE4] shrink-0">
           <span>Person Trace</span>
         </span>
         <span aria-hidden="true" className="text-[#3E3B36]">

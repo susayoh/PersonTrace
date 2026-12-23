@@ -317,6 +317,109 @@ export interface PersonTraceSearchHit {
   isGrounded?: boolean;
 }
 
+export type EntityMatchSignalType =
+  | 'exact_email'
+  | 'username_match'
+  | 'location'
+  | 'employer'
+  | 'dhash_avatar'
+  | 'domain_match'
+  | 'name_only';
+
+export interface EntityMatchSignal {
+  type: EntityMatchSignalType;
+  value: string;
+  weight: number;
+}
+
+export interface DisambiguatedSource {
+  title: string;
+  url: string;
+  snippet: string;
+  domain: string;
+}
+
+export interface CandidateProfile {
+  id: string;
+  label: string;
+  confidence: number;
+  summary: string;
+  locations: string[];
+  roles: string[];
+  usernames: string[];
+  avatarUrls: string[];
+  signals: EntityMatchSignal[];
+  sources: DisambiguatedSource[];
+}
+
+export interface DisambiguationResult {
+  querySeed: string;
+  candidates: CandidateProfile[];
+  unassignedSources: DisambiguatedSource[];
+}
+
+export type PivotStatus = 'found' | 'not_found' | 'error' | 'timeout';
+
+export interface UsernamePivotHit {
+  platform: string;
+  handle: string;
+  url: string;
+  status: PivotStatus;
+  displayName?: string;
+  bio?: string;
+  avatarUrl?: string;
+  createdAt?: string;
+  publicMetrics?: Record<string, number | string>;
+  checkedAt: string;
+}
+
+export interface EmailPivotResult {
+  email: string;
+  domain: string;
+  gravatarFound: boolean;
+  gravatarUrl?: string;
+  mxRecords: string[];
+  disposableLikely: boolean;
+  providerHint?: string;
+}
+
+export interface DomainPivotResult {
+  domain: string;
+  resolvedIps: string[];
+  mxRecords: string[];
+  nsRecords: string[];
+  txtRecords: string[];
+  rdapCreatedAt?: string;
+  rdapRegistrar?: string;
+  rdapExpiresAt?: string;
+  checkedAt: string;
+}
+
+export type TimelineEventCategory =
+  | 'account_created'
+  | 'domain_registered'
+  | 'web_mention'
+  | 'code_activity'
+  | 'other';
+
+export interface TimelineEvent {
+  id: string;
+  date: string;
+  precision: 'day' | 'month' | 'year';
+  category: TimelineEventCategory;
+  label: string;
+  sourceUrl: string;
+  candidateId?: string;
+  confidence: number;
+}
+
+export interface PivotBundle {
+  usernames: UsernamePivotHit[];
+  email?: EmailPivotResult;
+  domain?: DomainPivotResult;
+  timelineEvents: TimelineEvent[];
+}
+
 export interface PersonTraceResultBundle {
   id: string;
   createdAt: string;
@@ -330,6 +433,8 @@ export interface PersonTraceResultBundle {
   hits: PersonTraceSearchHit[];
   visualMatches: AggregatedLensMatch[];
   groundedLinks: GroundedSourceLink[];
+  disambiguation?: DisambiguationResult;
+  pivots?: PivotBundle;
   dHashStatus: {
     hasPhoto: boolean;
     dHashHex: string | null;
@@ -352,6 +457,53 @@ export interface PersonTraceHistoryRecord {
   hasPhoto: boolean;
   dHashHex: string | null;
   result: PersonTraceResultBundle;
+}
+
+export type GraphNodeType =
+  | 'seed'
+  | 'candidate'
+  | 'username'
+  | 'email'
+  | 'domain'
+  | 'source_domain';
+
+export interface EntityGraphNode {
+  id: string;
+  label: string;
+  type: GraphNodeType;
+  confidence?: number;
+  url?: string;
+  meta?: string;
+}
+
+export interface EntityGraphEdge {
+  source: string;
+  target: string;
+  relation: string;
+  weight: number;
+}
+
+export interface CaseSnapshot {
+  id: string;
+  seedKey: string;
+  label: string;
+  savedAt: string;
+  candidates: CandidateProfile[];
+  pivots?: PivotBundle;
+}
+
+export interface SnapshotDiff {
+  previousSavedAt: string;
+  currentSavedAt: string;
+  addedUsernames: string[];
+  removedUsernames: string[];
+  dnsChanges: string[];
+  confidenceShifts: Array<{
+    label: string;
+    before: number;
+    after: number;
+    delta: number;
+  }>;
 }
 
 export interface StudioKeyboardShortcutItem {

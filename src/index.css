@@ -83,16 +83,6 @@
   will-change: transform, opacity, box-shadow;
 }
 
-.logo-svg-root {
-  transform-origin: 50% 50%;
-  will-change: transform;
-}
-
-.logo-transform-center {
-  transform-origin: 50px 50px;
-  will-change: transform, opacity;
-}
-
 @keyframes progress-shimmer {
   0% {
     transform: translateX(-120%);

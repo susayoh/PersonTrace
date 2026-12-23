@@ -590,39 +590,102 @@ export function resolveMatchThumbnail(match?: {
 /**
  * Builds a clean Markdown dossier string from a Person Trace result bundle.
  */
-export function buildPersonDossierMarkdown(bundle: {
-  createdAt: string;
-  mode: string;
-  seed: {
-    fullName?: string;
-    alias?: string;
-    email?: string;
-    domain?: string;
-    profilePhotoFilename?: string;
-    profilePhotoDHash?: string;
-  };
-  likelyIdentity: string;
-  confidenceLevel: string;
-  summary: string;
-  queriesExecuted: string[];
-  suggestedQueries: string[];
-  dHashStatus: {
-    hasPhoto: boolean;
-    dHashHex: string | null;
-    localCacheHit: boolean;
-    localHammingDistance: number | null;
-    serverCacheHit: boolean;
-    serverHammingDistance: number | null;
-  };
-  hits: Array<{
-    title: string;
-    url: string;
-    domain: string;
-    platform: string;
-    engine: string;
-    snippet: string;
-  }>;
-}): string {
+export function buildPersonDossierMarkdown(
+  bundle: {
+    createdAt: string;
+    mode: string;
+    seed: {
+      fullName?: string;
+      alias?: string;
+      email?: string;
+      domain?: string;
+      profilePhotoFilename?: string;
+      profilePhotoDHash?: string;
+    };
+    likelyIdentity: string;
+    confidenceLevel: string;
+    summary: string;
+    queriesExecuted: string[];
+    suggestedQueries: string[];
+    dHashStatus: {
+      hasPhoto: boolean;
+      dHashHex: string | null;
+      localCacheHit: boolean;
+      localHammingDistance: number | null;
+      serverCacheHit: boolean;
+      serverHammingDistance: number | null;
+    };
+    hits: Array<{
+      title: string;
+      url: string;
+      domain: string;
+      platform: string;
+      engine: string;
+      snippet: string;
+    }>;
+    pivots?: {
+      usernames: Array<{
+        platform: string;
+        handle: string;
+        url: string;
+        status: string;
+        createdAt?: string;
+        displayName?: string;
+      }>;
+      email?: {
+        email: string;
+        domain: string;
+        gravatarFound: boolean;
+        gravatarUrl?: string;
+        mxRecords: string[];
+        disposableLikely: boolean;
+        providerHint?: string;
+      };
+      domain?: {
+        domain: string;
+        resolvedIps: string[];
+        mxRecords: string[];
+        nsRecords: string[];
+        rdapCreatedAt?: string;
+        rdapRegistrar?: string;
+        rdapExpiresAt?: string;
+      };
+      timelineEvents: Array<{
+        date: string;
+        category: string;
+        label: string;
+        sourceUrl: string;
+        confidence: number;
+      }>;
+    };
+  },
+  selectedCandidate?: {
+    id: string;
+    label: string;
+    confidence: number;
+    summary: string;
+    locations: string[];
+    roles: string[];
+    usernames: string[];
+    signals: Array<{ type: string; value: string; weight: number }>;
+    sources: Array<{ title: string; url: string; snippet: string; domain: string }>;
+  },
+  snapshotDiff?: {
+    previousSavedAt: string;
+    currentSavedAt: string;
+    addedUsernames: string[];
+    removedUsernames: string[];
+    dnsChanges: string[];
+    confidenceShifts: Array<{ label: string; before: number; after: number; delta: number }>;
+  }
+): string {
+  const subjectTitle =
+    selectedCandidate?.label ||
+    bundle.seed.fullName ||
+    bundle.seed.alias ||
+    bundle.seed.email ||
+    bundle.seed.domain ||
+    'Unspecified';
   const lines: string[] = [
     '# Person Trace — Public-Footprint Research Dossier',
     '',
@@ -630,11 +693,23 @@ export function buildPersonDossierMarkdown(bundle: {
     '',
     `- **Generated:** ${bundle.createdAt}`,
     `- **Pipeline Mode:** ${bundle.mode}`,
-    `- **Subject / Seed:** ${bundle.seed.fullName || bundle.seed.alias || bundle.seed.email || bundle.seed.domain || 'Unspecified'}`,
+    `- **Subject:** ${subjectTitle}`,
   ];
-  if (bundle.seed.alias) lines.push(`- **Alias / Username:** ${bundle.seed.alias}`);
-  if (bundle.seed.email) lines.push(`- **Email:** ${bundle.seed.email}`);
-  if (bundle.seed.domain) lines.push(`- **Domain:** ${bundle.seed.domain}`);
+  if (selectedCandidate) {
+    lines.push(`- **Disambiguation Confidence:** ${selectedCandidate.confidence}%`);
+    if (selectedCandidate.roles.length > 0) {
+      lines.push(`- **Roles:** ${selectedCandidate.roles.join(', ')}`);
+    }
+    if (selectedCandidate.locations.length > 0) {
+      lines.push(`- **Locations:** ${selectedCandidate.locations.join(', ')}`);
+    }
+    if (selectedCandidate.usernames.length > 0) {
+      lines.push(`- **Usernames:** ${selectedCandidate.usernames.join(', ')}`);
+    }
+  }
+  if (bundle.seed.alias) lines.push(`- **Seed Alias / Username:** ${bundle.seed.alias}`);
+  if (bundle.seed.email) lines.push(`- **Seed Email:** ${bundle.seed.email}`);
+  if (bundle.seed.domain) lines.push(`- **Seed Domain:** ${bundle.seed.domain}`);
   if (bundle.dHashStatus.hasPhoto) {
     lines.push(
       `- **Profile Photo dHash (64-bit):** \`${bundle.dHashStatus.dHashHex || 'n/a'}\` (local cache: ${bundle.dHashStatus.localCacheHit ? `HIT, dist=${bundle.dHashStatus.localHammingDistance ?? 0}` : 'MISS'}; server cache: ${bundle.dHashStatus.serverCacheHit ? `HIT, dist=${bundle.dHashStatus.serverHammingDistance ?? 0}` : 'MISS'})`
@@ -643,11 +718,71 @@ export function buildPersonDossierMarkdown(bundle: {
   lines.push(
     '',
     '## Synthesis',
-    `**Likely Identity / Context:** ${bundle.likelyIdentity} (${bundle.confidenceLevel})`,
+    selectedCandidate
+      ? `**Selected Candidate:** ${selectedCandidate.label} (${selectedCandidate.confidence}% confidence)`
+      : `**Likely Identity / Context:** ${bundle.likelyIdentity} (${bundle.confidenceLevel})`,
     '',
-    bundle.summary,
+    selectedCandidate?.summary || bundle.summary,
     ''
   );
+  if (selectedCandidate && selectedCandidate.signals.length > 0) {
+    lines.push('## Match Signals Breakdown');
+    for (const sig of selectedCandidate.signals) {
+      lines.push(`- **${sig.type}** (weight ${sig.weight.toFixed(2)}): ${sig.value}`);
+    }
+    lines.push('');
+  }
+  if (bundle.pivots) {
+    const foundUsers = bundle.pivots.usernames.filter((u) => u.status === 'found');
+    if (foundUsers.length > 0 || bundle.pivots.email || bundle.pivots.domain) {
+      lines.push('## Verified Identifier Pivots');
+      for (const u of foundUsers) {
+        lines.push(
+          `- **${u.platform}** (@${u.handle}): ${u.url}${u.createdAt ? ` · Created ${u.createdAt.slice(0, 10)}` : ''}${u.displayName ? ` · ${u.displayName}` : ''}`
+        );
+      }
+      if (bundle.pivots.email) {
+        lines.push(
+          `- **Email (${bundle.pivots.email.email}):** Gravatar ${bundle.pivots.email.gravatarFound ? 'found' : 'not found'} · Provider: ${bundle.pivots.email.providerHint || 'Unknown'}${bundle.pivots.email.disposableLikely ? ' · Disposable likely' : ''}`
+        );
+      }
+      if (bundle.pivots.domain) {
+        lines.push(
+          `- **Domain (${bundle.pivots.domain.domain}):**${bundle.pivots.domain.rdapCreatedAt ? ` Registered ${bundle.pivots.domain.rdapCreatedAt.slice(0, 10)}` : ''}${bundle.pivots.domain.rdapRegistrar ? ` (${bundle.pivots.domain.rdapRegistrar})` : ''}${bundle.pivots.domain.resolvedIps.length > 0 ? ` · IPs: ${bundle.pivots.domain.resolvedIps.join(', ')}` : ''}`
+        );
+      }
+      lines.push('');
+    }
+    if (bundle.pivots.timelineEvents.length > 0) {
+      lines.push('## Chronological Timeline');
+      lines.push('| Date | Category | Event | Confidence | Source |');
+      lines.push('| --- | --- | --- | --- | --- |');
+      for (const ev of bundle.pivots.timelineEvents) {
+        lines.push(`| ${ev.date} | ${ev.category} | ${ev.label} | ${ev.confidence}% | ${ev.sourceUrl} |`);
+      }
+      lines.push('');
+    }
+  }
+  if (snapshotDiff) {
+    const total =
+      snapshotDiff.addedUsernames.length +
+      snapshotDiff.removedUsernames.length +
+      snapshotDiff.dnsChanges.length +
+      snapshotDiff.confidenceShifts.length;
+    lines.push(`## Footprint Changes Since Last Snapshot (${total})`);
+    lines.push(`- **Window:** ${snapshotDiff.previousSavedAt} → ${snapshotDiff.currentSavedAt}`);
+    if (total === 0) {
+      lines.push('_No footprint differences detected._');
+    } else {
+      for (const u of snapshotDiff.addedUsernames) lines.push(`- **[ADDED]** ${u}`);
+      for (const u of snapshotDiff.removedUsernames) lines.push(`- **[REMOVED]** ${u}`);
+      for (const d of snapshotDiff.dnsChanges) lines.push(`- **[DNS/RDAP]** ${d}`);
+      for (const c of snapshotDiff.confidenceShifts) {
+        lines.push(`- **[CONFIDENCE]** ${c.label}: ${c.before}% → ${c.after}% (${c.delta > 0 ? `+${c.delta}` : c.delta}%)`);
+      }
+    }
+    lines.push('');
+  }
   if (bundle.queriesExecuted.length > 0) {
     lines.push('## Queries Executed');
     for (const q of bundle.queriesExecuted) {
@@ -655,19 +790,37 @@ export function buildPersonDossierMarkdown(bundle: {
     }
     lines.push('');
   }
-  lines.push(`## Matched URLs & Raw Hits (${bundle.hits.length})`);
-  if (bundle.hits.length === 0) {
-    lines.push('_No matches returned._');
+  if (selectedCandidate) {
+    lines.push(`## Verified Candidate Sources (${selectedCandidate.sources.length})`);
+    if (selectedCandidate.sources.length === 0) {
+      lines.push('_No verified sources linked to this candidate._');
+    } else {
+      for (let i = 0; i < selectedCandidate.sources.length; i++) {
+        const s = selectedCandidate.sources[i];
+        lines.push(
+          `### ${i + 1}. ${s.title}`,
+          `- **URL:** ${s.url}`,
+          `- **Domain:** ${s.domain}`,
+          s.snippet ? `- **Snippet:** ${s.snippet}` : '',
+          ''
+        );
+      }
+    }
   } else {
-    for (let i = 0; i < bundle.hits.length; i++) {
-      const h = bundle.hits[i];
-      lines.push(
-        `### ${i + 1}. ${h.title}`,
-        `- **URL:** ${h.url}`,
-        `- **Source:** ${h.platform} (${h.domain}) · **Engine:** ${h.engine}`,
-        h.snippet ? `- **Snippet:** ${h.snippet}` : '',
-        ''
-      );
+    lines.push(`## Matched URLs & Raw Hits (${bundle.hits.length})`);
+    if (bundle.hits.length === 0) {
+      lines.push('_No matches returned._');
+    } else {
+      for (let i = 0; i < bundle.hits.length; i++) {
+        const h = bundle.hits[i];
+        lines.push(
+          `### ${i + 1}. ${h.title}`,
+          `- **URL:** ${h.url}`,
+          `- **Source:** ${h.platform} (${h.domain}) · **Engine:** ${h.engine}`,
+          h.snippet ? `- **Snippet:** ${h.snippet}` : '',
+          ''
+        );
+      }
     }
   }
   if (bundle.suggestedQueries.length > 0) {
